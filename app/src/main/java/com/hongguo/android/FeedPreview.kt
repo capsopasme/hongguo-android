@@ -110,7 +110,7 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
                 // Drop whatever this attempt allocated; if no attempt is left the poster stays and 立即播放 still works.
                 runCatching { handle?.cancelActiveReads() }
                 active?.release(); active = null; handle = null
-                video?.session?.close()
+                releaseSessionAsync(video?.session)
                 if (pinned) video?.let { Stream.unpin(it.path) }
                 video = null; pinned = false
             }
@@ -122,7 +122,7 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
             // Wake this source's blocked reader before ExoPlayer waits for its playback thread.
             runCatching { handle?.cancelActiveReads() }
             owned?.release()
-            video?.session?.close()
+            releaseSessionAsync(video?.session)
             if (pinned) video?.let { Stream.unpin(it.path) }
         }
     }

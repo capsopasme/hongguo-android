@@ -352,6 +352,7 @@ internal class DanmakuView(
         lastEmit = position().coerceAtLeast(0)
         lastPumpAt = 0L
         running = true
+        lastStepPosition = -1L
         visibility = VISIBLE
         emojiPack.addListener(emojiPackListener)
         if (emojiPack === DanmakuEmojiPack.store) {
@@ -359,6 +360,8 @@ internal class DanmakuView(
         } else {
             emojiPack.prepareAsync()
         }
+        // A loop left over from an earlier binding must not run alongside the new one.
+        removeCallbacks(frame)
         postOnAnimation(frame)
     }
 
@@ -371,6 +374,7 @@ internal class DanmakuView(
 
     fun unbind() {
         running = false
+        removeCallbacks(frame)
         emojiPack.removeListener(emojiPackListener)
         loader = null
         needMore = {}
@@ -428,21 +432,29 @@ internal class DanmakuView(
         return firstLeft < secondLeft + second.width + gapPx && secondLeft < firstLeft + first.width + gapPx
     }
 
+    /**
+     * Runs every frame only while the playback position moves. Paused, buffering or with nothing to place, nothing on
+     * screen can move, so it checks again every [IDLE_POLL_MS] instead of requesting every Vsync, which would keep
+     * the main thread awake and the display at its top refresh rate.
+     */
     private val frame = object : Runnable {
         override fun run() {
             if (!running) return
-            step()
-            postOnAnimation(this)
+            if (step()) postOnAnimation(this) else postDelayed(this, IDLE_POLL_MS)
         }
     }
+    private var lastStepPosition = -1L
 
     private fun x(item: Active, position: Long) = width - (position - item.anchorMs) * pxPerMs
 
-    private fun step() {
-        val loader = loader ?: return
-        if (width == 0) return
+    /** True while the position advanced since the previous step, so comments are (or may start) moving. */
+    private fun step(): Boolean {
+        val loader = loader ?: return false
+        if (width == 0) return false
         if (width != laidOutWidth || height != laidOutHeight) relayout()
         val position = positionProvider().coerceAtLeast(0)
+        val moving = position != lastStepPosition
+        lastStepPosition = position
         if (lastEmit < 0) lastEmit = position
         if (position < lastEmit - SEEK_TOLERANCE_MS || position - lastEmit > SEEK_FORWARD_MS) {
             active.clear()
@@ -465,6 +477,7 @@ internal class DanmakuView(
             dirty = false
             invalidate()
         }
+        return moving
     }
 
     private fun emit(comment: Danmaku, position: Long) {
@@ -635,6 +648,8 @@ internal class DanmakuView(
         private const val BADGE_GAP = 6f
         private const val SEEK_TOLERANCE_MS = 250L
         private const val SEEK_FORWARD_MS = 1_000L
+        /** Idle re-check interval; well under [SEEK_FORWARD_MS], so resuming is never mistaken for a jump. */
+        private const val IDLE_POLL_MS = 200L
         /** 行距相对字高的倍数；行数用带高除以它之后四舍五入。 */
         /** 行数四舍五入的偏置：0.05 行约等于「边界情况多给一行」。 */
         private const val TRACK_ROUND_BIAS = 0.05f

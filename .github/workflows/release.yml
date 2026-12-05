@@ -1,0 +1,165 @@
+name: Release APK
+
+# Push a tag v<versionName> (matching app/build.gradle.kts), or run manually with that tag, to build the release APK,
+# run the JVM tests and publish a GitHub release with the APK, update.json (in-app updater) and SHA256SUMS.
+#
+# Signing: set these repository secrets to sign every release with the same key (required for in-place updates):
+#   HONGGUO_KEYSTORE_BASE64  base64 of the .jks file
+#   HONGGUO_KEYSTORE_PASSWORD, HONGGUO_KEY_ALIAS, HONGGUO_KEY_PASSWORD
+# Without them the APK is signed with a one-off key generated for that run, and the release says so.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build and (re)publish, e.g. v0.8.8'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Read version
+        id: version
+        run: |
+          NAME=$(sed -n 's/.*appVersionName").orElse("\([^"]*\)").*/\1/p' app/build.gradle.kts)
+          CODE=$(sed -n 's/.*appVersionCode").orElse("\([0-9]*\)").*/\1/p' app/build.gradle.kts)
+          if [ -z "$NAME" ] || [ -z "$CODE" ]; then echo "::error::versionName/versionCode not found in app/build.gradle.kts"; exit 1; fi
+          if [ "$TAG" != "v$NAME" ]; then echo "::error::tag $TAG does not match versionName $NAME"; exit 1; fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare signing key
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HONGGUO_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HONGGUO_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.HONGGUO_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.HONGGUO_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            {
+              echo "HONGGUO_KEYSTORE_FILE=$KS"
+              echo "HONGGUO_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "HONGGUO_KEY_ALIAS=$KEY_ALIAS"
+              echo "HONGGUO_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            } >> "$GITHUB_ENV"
+            echo "temporary=false" >> "$GITHUB_OUTPUT"
+          else
+            PASS=$(openssl rand -hex 24)
+            echo "::add-mask::$PASS"
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$PASS" -keypass "$PASS" \
+              -alias hongguo -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=hongguo-android temporary" >/dev/null
+            {
+              echo "HONGGUO_KEYSTORE_FILE=$KS"
+              echo "HONGGUO_KEYSTORE_PASSWORD=$PASS"
+              echo "HONGGUO_KEY_ALIAS=hongguo"
+              echo "HONGGUO_KEY_PASSWORD=$PASS"
+            } >> "$GITHUB_ENV"
+            echo "temporary=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::No signing secrets: this APK uses a one-off key and cannot update in place."
+          fi
+
+      - name: Build release APK
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Report compile errors
+        if: failure()
+        run: |
+          # Surface compiler errors as annotations so they can be read from the check run.
+          grep -E '^e: |error:|What went wrong' -A2 "$RUNNER_TEMP/build.log" | head -60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done || true
+
+      - name: Run JVM tests
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+      - name: Report test failures
+        if: failure()
+        run: |
+          grep -E 'FAILED|^e: |error:|Exception|expected' "$RUNNER_TEMP/test.log" | head -60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done || true
+
+      - name: Assemble release assets
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
+          TEMPORARY: ${{ steps.signing.outputs.temporary }}
+        run: |
+          mkdir -p dist
+          APK="hongguo-android-$NAME.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/$APK"
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "dist/$APK" | tee dist/signing.txt
+          git archive --format=zip --prefix="hongguo-android-$NAME/" -o "dist/hongguo-android-$NAME-source.zip" HEAD
+          python3 - <<'PY'
+          import hashlib, json, os, datetime
+          name, code = os.environ["NAME"], int(os.environ["CODE"])
+          apk = f"hongguo-android-{name}.apk"
+          path = os.path.join("dist", apk)
+          data = open(path, "rb").read()
+          notes = open("RELEASE_NOTES.md", encoding="utf-8").read().strip()
+          if os.environ.get("TEMPORARY") == "true":
+              notes = "> 本次构建使用临时签名，不能覆盖安装其他签名的版本，以后的版本也不能覆盖它。\n\n" + notes
+          manifest = {
+              "schemaVersion": 1,
+              "applicationId": "com.hongguo.android",
+              "versionCode": code,
+              "versionName": name,
+              "apkUrl": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{name}/{apk}",
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "sizeBytes": len(data),
+              "minSdk": 26,
+              "notes": notes,
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          with open("dist/update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          with open("dist/notes.md", "w", encoding="utf-8") as f:
+              f.write(notes + "\n")
+          PY
+          (cd dist && sha256sum "$APK" "hongguo-android-$NAME-source.zip" update.json > "SHA256SUMS-$NAME.txt")
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          FILES="dist/hongguo-android-$NAME.apk dist/hongguo-android-$NAME-source.zip dist/update.json dist/SHA256SUMS-$NAME.txt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file dist/notes.md
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" $FILES --title "$TAG" --notes-file dist/notes.md --latest
+          fi

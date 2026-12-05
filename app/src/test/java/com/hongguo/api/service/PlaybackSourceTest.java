@@ -627,10 +627,21 @@ public class PlaybackSourceTest {
         model.put("fallback_api", "https://evil.invalid/fallback");
 
         Stream.VideoTrack t = AppSource.parseModel("7600000000000000001", response("7600000000000000001", model), "auto", Long.MAX_VALUE);
-        assertEquals("自动模式 H.264 优先", "https://v1.qznovelvod.com/avc.mp4", t.url);
+        assertEquals("自动模式清晰度优先：仅有 HEVC 的 1080p 不让给 H.264 720p", "https://v1.qznovelvod.com/hevc.mp4", t.url);
         assertTrue(t.encrypt);
         assertEquals(VALID_SPADE, t.spadeA);
-        assertEquals("720p", t.definition);
+        assertEquals("1080p", t.definition);
+    }
+
+    @Test public void autoQualityPrefersH264OnlyAtTheSameResolution() throws Exception {
+        List<Object> list = Json.arr();
+        list.add(item("bytevc1", 1080, 1920, "https://v1.qznovelvod.com/1080-hevc.mp4", VALID_SPADE));
+        list.add(item("h264", 1080, 1920, "https://v1.qznovelvod.com/1080-avc.mp4", VALID_SPADE));
+        list.add(item("h264", 720, 1280, "https://v1.qznovelvod.com/720-avc.mp4", VALID_SPADE));
+        Map<String, Object> model = Json.obj();
+        model.put("video_list", list);
+        Stream.VideoTrack t = AppSource.parseModel("7600000000000000003", response("7600000000000000003", model), "auto", Long.MAX_VALUE);
+        assertEquals("https://v1.qznovelvod.com/1080-avc.mp4", t.url);
     }
 
     @Test public void inlineModelMayBeJsonStringAndHonoursRequestedQuality() throws Exception {

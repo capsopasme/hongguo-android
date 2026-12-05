@@ -101,7 +101,7 @@ public final class AppSource {
     // ==================== 入口 ====================
 
     /**
-     * 取某集的 App 直链。quality 为空 / best / auto 时按「H.264 优先、清晰度优先」
+     * 取某集的 App 直链。quality 为空 / best / auto 时按「清晰度优先，同清晰度 H.264 优先」
      * 自动选流；指定数值（如 1080p）时优先匹配该清晰度，缺档时自动回退到最接近的可播放清晰度。
      *
      * @return 可播放轨道；任何一步失败都抛异常，由调用方决定是否回落老路
@@ -659,7 +659,7 @@ public final class AppSource {
             seed = Crypto.base64Decode(seedStr);
         }
 
-        // ---- 3. 选流（H.264 优先，其次清晰度）----
+        // ---- 3. 选流（自动：清晰度优先，同清晰度 H.264 优先）----
         List<Row> rows = new ArrayList<>();
         if (videoItems.isEmpty()) throw new IllegalStateException("本集未返回可用片源列表");
         for (Object item : videoItems) {
@@ -676,8 +676,9 @@ public final class AppSource {
             ok.add(r);
         }
         if (auto) {
-            ok.sort((a, b) -> a.codecRank != b.codecRank
-                    ? a.codecRank - b.codecRank : b.pixels - a.pixels);
+            // video_tab 常常每档只给一种编码；编码优先会把仅有 HEVC 的 1080p 让给 H.264 的低档。
+            ok.sort((a, b) -> a.qualityPixels() != b.qualityPixels()
+                    ? b.qualityPixels() - a.qualityPixels() : a.codecRank - b.codecRank);
         } else {
             ok.sort((a, b) -> compareManualQuality(a, b, wantPx));
         }

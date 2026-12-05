@@ -63,14 +63,18 @@ internal class DanmakuLoader(
                 }
                 synchronized(this) {
                     failures = 0
+                    val firstAdded = comments.size
                     for (comment in window.comments) {
                         val key = if (comment.id.isNotEmpty()) "id:${comment.id}" else "anonymous:${comment.offsetMs}:${comment.text}"
                         if (seen.add(key)) comments.add(comment)
                     }
-                    // Windows normally arrive in order; a forward seek can interleave offsets.
-                    if (comments.size > 1 && comments[comments.size - 2].offsetMs > comments[comments.size - 1].offsetMs) {
-                        comments.sortBy { it.offsetMs }
+                    // Windows normally arrive in order; a forward seek can interleave offsets. between() relies on a
+                    // fully sorted list, so check every added comment, not only the last pair.
+                    var ordered = true
+                    for (i in maxOf(1, firstAdded) until comments.size) {
+                        if (comments[i - 1].offsetMs > comments[i].offsetMs) { ordered = false; break }
                     }
+                    if (!ordered) comments.sortBy { it.offsetMs }
                     frontier = if (window.nextStartMs > start) window.nextStartMs else start + DanmakuRepository.WINDOW_MS
                     if (frontier >= durationMs) exhausted = true
                 }
@@ -83,7 +87,17 @@ internal class DanmakuLoader(
     /** Comments anchored in [fromMs, [toMs]); the list is sorted by offset. UI-thread safe. */
     fun between(fromMs: Long, toMs: Long): List<Danmaku> = synchronized(this) {
         if (fromMs >= toMs || comments.isEmpty()) return@synchronized emptyList()
-        comments.filter { it.offsetMs >= fromMs && it.offsetMs < toMs }
+        // Sorted by offset: find the first one at or after fromMs instead of scanning the whole list every frame.
+        var lo = 0
+        var hi = comments.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (comments[mid].offsetMs < fromMs) lo = mid + 1 else hi = mid
+        }
+        val found = ArrayList<Danmaku>()
+        var index = lo
+        while (index < comments.size && comments[index].offsetMs < toMs) found.add(comments[index++])
+        found
     }
 
     /** Total distinct comments buffered so far; mainly for diagnostics and tests. */

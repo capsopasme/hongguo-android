@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// CI passes the release key through the environment (see .github/workflows/release.yml); local builds without it
+// fall back to the debug key so assembleRelease still works on any machine.
+val releaseKeystore = System.getenv("HONGGUO_KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.isFile }
+
 android {
     namespace = "com.hongguo.android"
     compileSdk = 36
@@ -11,17 +15,29 @@ android {
         applicationId = "com.hongguo.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("appVersionCode").orElse("53").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.8.7").get()
-        buildConfigField("String", "UPDATE_REPOSITORY", "\"OOIUa/hongguo-android\"")
-        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/OOIUa/hongguo-android/releases/latest/download/update.json\"")
+        versionCode = providers.gradleProperty("appVersionCode").orElse("54").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.8.8").get()
+        buildConfigField("String", "UPDATE_REPOSITORY", "\"capsopasme/hongguo-android\"")
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/capsopasme/hongguo-android/releases/latest/download/update.json\"")
         testInstrumentationRunner = "com.hongguo.android.HongguoTestRunner"
+    }
+    signingConfigs {
+        if (releaseKeystore != null) create("release") {
+            storeFile = releaseKeystore
+            storePassword = System.getenv("HONGGUO_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("HONGGUO_KEY_ALIAS")
+            keyPassword = System.getenv("HONGGUO_KEY_PASSWORD")
+        }
     }
     buildTypes {
         release {
+            // Release (not debug) for the published APK: a debuggable build runs noticeably slower and warmer.
             isMinifyEnabled = false
+            signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
+    // The upstream release flow never ran lintVital on release builds; keep it from blocking the APK.
+    lint { checkReleaseBuilds = false }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

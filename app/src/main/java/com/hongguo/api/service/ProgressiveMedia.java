@@ -29,6 +29,7 @@ import java.util.Base64;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -139,6 +140,8 @@ public final class ProgressiveMedia {
         private final List<Span> freeTop = new ArrayList<>();
         private final Reader defaultReader;
         private int refs = 1;
+        /** Where each source's 302 last landed. Range requests go there directly instead of redirecting per block. */
+        private final Map<Integer, URI> landings = new HashMap<>();
         private volatile boolean closed;
         private volatile boolean opening = true;
         private long length = -1, downloadedBytes;
@@ -329,22 +332,34 @@ public final class ProgressiveMedia {
             }
             return result;
         }
+        /**
+         * A 256 KB block holds dozens of samples, and each sample asks for its block again. The reader keeps its last
+         * two blocks in memory (a sample may straddle two), so a block is read and hash-checked once, not per sample.
+         */
         private byte[] block(Reader reader, long number) throws IOException {
+            byte[] held = reader.heldBlock(number);
+            if (held != null) return held;
+            byte[] bytes = loadBlock(reader, number);
+            reader.holdBlock(number, bytes);
+            return bytes;
+        }
+        private byte[] loadBlock(Reader reader, long number) throws IOException {
             boolean locked = false;
             try {
                 while (!(locked = fetchLock.tryLock(100, TimeUnit.MILLISECONDS))) reader.check();
                 reader.check();
-                synchronized (CACHE_GUARD) {
-                    CacheBlock cached = blocks.get(number);
-                    if (cached != null) {
-                        try {
-                            byte[] bytes = Files.readAllBytes(cached.path);
-                            if (bytes.length == cached.size && Arrays.equals(digest(bytes), cached.hash)) {
-                                CACHE.get(cached.path); return bytes;
-                            }
-                        } catch (IOException ignored) { }
-                        removeCache(cached);
+                CacheBlock cached;
+                synchronized (CACHE_GUARD) { cached = blocks.get(number); }
+                if (cached != null) {
+                    // File IO and hashing stay outside the global lock so other sessions (next episode, home preview)
+                    // never wait on this disk read. Only this session writes its blocks, under fetchLock.
+                    byte[] bytes = null;
+                    try { bytes = Files.readAllBytes(cached.path); } catch (IOException ignored) { }
+                    if (bytes != null && bytes.length == cached.size && Arrays.equals(digest(bytes), cached.hash)) {
+                        synchronized (CACHE_GUARD) { CACHE.get(cached.path); }
+                        return bytes;
                     }
+                    synchronized (CACHE_GUARD) { if (blocks.get(number) == cached) removeCache(cached); }
                 }
                 long from = number * BLOCK_BYTES;
                 int count = (int) Math.min(BLOCK_BYTES, length - from);
@@ -402,7 +417,10 @@ public final class ProgressiveMedia {
 
         private byte[] fetch(Reader reader, long from, int count, boolean first, int candidate) throws IOException {
             if (count <= 0) throw unsupported();
-            URI next = sources.get(candidate);
+            URI origin = sources.get(candidate);
+            URI next;
+            synchronized (landings) { next = landings.getOrDefault(candidate, origin); }
+            boolean viaLanding = !next.equals(origin);
             for (int redirect = 0; redirect <= 5; redirect++) {
                 reader.check();
                 HttpURLConnection connection;
@@ -417,6 +435,13 @@ public final class ProgressiveMedia {
                     connection.setRequestProperty("Range", "bytes=" + from + "-" + (from + count - 1));
                     int code = connection.getResponseCode();
                     reader.check();
+                    if (viaLanding && code != 206) {
+                        // An expired or moved landing URL: forget it and start again from the source address.
+                        forgetLanding(candidate);
+                        viaLanding = false;
+                        next = origin;
+                        continue;
+                    }
                     if (connection.getHeaderField("Retry-After") != null)
                         throw new TerminalFailure("媒体服务要求稍后重试");
                     if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -469,8 +494,11 @@ public final class ProgressiveMedia {
                     else if (digests.isEmpty()) representation = Collections.emptyMap();
                     if (switching) switchedDuringRead = true;
                     activeSource = candidate;
+                    if (!next.equals(origin)) synchronized (landings) { landings.put(candidate, next); }
                     return bytes;
                 } catch (IOException failure) {
+                    // A failed landing host must not stick: the retry goes back through the source address.
+                    if (viaLanding) forgetLanding(candidate);
                     reader.check();
                     // No URL/query/cipher key is included in outward errors or causes.
                     if (failure instanceof UnsupportedException || failure instanceof InterruptedIOException
@@ -479,6 +507,10 @@ public final class ProgressiveMedia {
                 } finally { reader.detach(connection); connection.disconnect(); }
             }
             throw new IOException("媒体重定向异常");
+        }
+
+        private void forgetLanding(int candidate) {
+            synchronized (landings) { landings.remove(candidate); }
         }
 
         /** Shares ownership with an active player slot; every successful retain pairs with one close(). */
@@ -514,7 +546,25 @@ public final class ProgressiveMedia {
         private HttpURLConnection connection;
         private Sample lastSample;
         private byte[] lastPlain;
+        // Two-block window; blocks are immutable once fetched, so a held copy stays valid after cache eviction.
+        private long heldNumberA = -1, heldNumberB = -1;
+        private byte[] heldA, heldB;
+        private boolean replaceA = true;
         private Reader(Session session) { this.session = session; }
+        // Called on the reading thread (read() holds this reader); close() only clears the window, never waits.
+        private byte[] heldBlock(long number) {
+            if (number == heldNumberA) return heldA;
+            if (number == heldNumberB) return heldB;
+            return null;
+        }
+        private void holdBlock(long number, byte[] bytes) {
+            if (replaceA) { heldNumberA = number; heldA = bytes; }
+            else { heldNumberB = number; heldB = bytes; }
+            replaceA = !replaceA;
+        }
+        private void dropBlocks() {
+            heldNumberA = heldNumberB = -1; heldA = heldB = null;
+        }
         public synchronized int read(long position, byte[] buffer, int offset, int length) throws IOException {
             return session.read(this, position, buffer, offset, length);
         }
@@ -533,6 +583,7 @@ public final class ProgressiveMedia {
             synchronized (connectionGuard) { closed = true; old = connection; connection = null; }
             if (old != null) old.disconnect();
             synchronized (session.readers) { session.readers.remove(this); }
+            dropBlocks();
             // The read lock is intentionally not acquired: close must unblock network IO immediately.
         }
     }

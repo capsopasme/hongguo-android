@@ -59,6 +59,9 @@ internal data class VideoPlaybackUi(
     val videoHeight: Int = 0,
 )
 
+/** How often a playing episode's position is saved without a pause, seek or episode change. */
+internal const val PeriodicProgressSaveMillis = 30_000L
+
 internal fun hasBufferForNextEpisode(bufferedAheadMs: Long, remainingMs: Long): Boolean =
     bufferedAheadMs >= 5_000 || (remainingMs > 0 && bufferedAheadMs >= remainingMs)
 
@@ -505,7 +508,10 @@ internal fun rememberVideoPlayback(
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (snapshot.isPlaying) model.onPlaybackBuffered(currentVideo.episodeId, currentVideo.requestId,
                     snapshot.bufferedPositionMs - snapshot.positionMs, snapshot.durationMs - snapshot.positionMs)
-                if (now - lastSavedAt >= 2_000 && !snapshot.ended) {
+                // Pause, seek, episode change and leaving the player all force a save at once. While playing, a
+                // periodic save only guards against the process being killed: each one rewrites the whole library
+                // and, when signed in, the encrypted account file with fsync, so it runs every 30 s, not every 2 s.
+                if (now - lastSavedAt >= PeriodicProgressSaveMillis && !snapshot.ended) {
                     model.savePosition(currentVideo.episodeId, snapshot.positionMs, currentVideo.requestId, snapshot.durationMs)
                     lastSavedAt = now
                 }

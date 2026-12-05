@@ -69,11 +69,18 @@ public final class Crypto {
      * @param counter 16 字节初始计数器
      * @param data   待处理数据
      */
+    /** Playback decrypts every sample; one Cipher per thread avoids a provider lookup per call. init() resets it. */
+    private static final ThreadLocal<Cipher> CTR = new ThreadLocal<>();
+
     public static byte[] aes128Ctr(byte[] key, byte[] counter, byte[] data) {
         if (key.length != 16) throw new IllegalArgumentException("content key 长度非法");
         if (counter.length != 16) throw new IllegalArgumentException("CTR 计数器必须 16 字节");
         try {
-            Cipher c = Cipher.getInstance("AES/CTR/NoPadding");
+            Cipher c = CTR.get();
+            if (c == null) {
+                c = Cipher.getInstance("AES/CTR/NoPadding");
+                CTR.set(c);
+            }
             c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
                     new javax.crypto.spec.IvParameterSpec(counter));
             return c.doFinal(data);
