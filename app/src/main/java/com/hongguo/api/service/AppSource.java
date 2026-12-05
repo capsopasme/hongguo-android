@@ -4,6 +4,7 @@ import com.hongguo.api.playback.AndroidPlaybackProfile;
 import com.hongguo.api.core.PlayerSign;
 import com.hongguo.api.core.PureSign;
 import com.hongguo.api.core.Spade;
+import com.hongguo.api.playback.DevicePlaybackV5;
 import com.hongguo.api.playback.MobilePlayerV5;
 import com.hongguo.api.util.Crypto;
 import com.hongguo.api.util.Http;
@@ -385,6 +386,11 @@ public final class AppSource {
     }
 
     private enum ModelRoute {
+        // 7.4.5.32 + real-device Medusa (field 21 = 369), the current official shape; tried first.
+        DEVICE_PLAYER_V1((v, q, i, d) -> fetchDeviceV5(v, q, i, d, DevicePlaybackV5.PLAYER_V1)),
+        DEVICE_PRELOAD((v, q, i, d) -> fetchDeviceV5(v, q, i, d, DevicePlaybackV5.PRELOAD_V1)),
+        DEVICE_PRELOAD_BACKUP((v, q, i, d) -> fetchDeviceV5(v, q, i, d, DevicePlaybackV5.PRELOAD_V1_BACKUP)),
+        // Older 7.4.3.32 / field 21 = 312 shapes, kept as fallbacks.
         SINGLE_TAB((v, q, i, d) -> fetchTabV5(v, q, i, d, true)),
         SINGLE_V5(AppSource::fetchSingleV5),
         MOBILE_V5((v, q, i, d) -> fetchMobileV5(v, q, i, d, false)),
@@ -963,6 +969,25 @@ public final class AppSource {
         MobilePlayerV5.Request signed = MobilePlayerV5.request(vid, identity.deviceId, identity.iid,
                 identity.cdid, System.currentTimeMillis(), identity.egdi, legacy);
         return resolveReceivedModel(vid, parseMobileResponse(vid, postModel(signed, deadline)), quality, deadline);
+    }
+
+    /** 7.4.5.32 real-device player/v1 or preload/v1 POST; both answer the multi-model shape of MOBILE_V5. */
+    private static Stream.VideoTrack fetchDeviceV5(String vid, String quality, PlaybackDevice.Identity identity,
+            long deadline, String endpoint) throws Exception {
+        checkPlaybackCancellation();
+        DevicePlaybackV5.Request signed = DevicePlaybackV5.request(endpoint, vid, identity.deviceId, identity.iid,
+                identity.cdid, System.currentTimeMillis());
+        Http.Req req = new Http.Req(signed.url).method("POST").timeout(PLAYBACK_TIMEOUT_MS);
+        req.followRedirect = false;
+        for (Map.Entry<String, String> header : signed.headers.entrySet()) req.header(header.getKey(), header.getValue());
+        req.body(signed.body);
+        Http.Resp response = Http.sendPlaybackMetadata(req, deadline);
+        checkPlaybackCancellation();
+        checkPlaybackResponse(response);
+        if (response.status != 200) throw new PlaybackHttpException(response.status);
+        if (response.body.length == 0) throw new EmptyPlaybackResponseException();
+        if (response.body.length > 2 * 1024 * 1024) throw new IOException("播放信息过大");
+        return resolveReceivedModel(vid, parseMobileResponse(vid, response.text()), quality, deadline);
     }
 
     private static Stream.VideoTrack fetchSingleV5(String vid, String quality, PlaybackDevice.Identity identity,
