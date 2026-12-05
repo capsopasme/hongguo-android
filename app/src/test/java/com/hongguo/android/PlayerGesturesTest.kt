@@ -128,4 +128,36 @@ class PlayerGesturesTest {
             TimeZone.setDefault(originalZone)
         }
     }
+
+    @Test fun pictureSplitsIntoThirds() {
+        assertEquals(GestureZone.LEFT, gestureZone(100f, 900f))
+        assertEquals(GestureZone.LEFT, gestureZone(299f, 900f))
+        assertEquals(GestureZone.MIDDLE, gestureZone(300f, 900f))
+        assertEquals(GestureZone.MIDDLE, gestureZone(600f, 900f))
+        assertEquals(GestureZone.RIGHT, gestureZone(601f, 900f))
+        assertEquals(GestureZone.LEFT, gestureZone(10f, 0f))
+    }
+
+    @Test fun middleThirdVerticalSwipeChangesEpisodes() {
+        val defaults = PlayerGestureSettings()
+        assertEquals(LandscapeGestureKind.EPISODE, resolveLandscapeGestureKind(500f, 1000f, 5f, -60f, defaults))
+        assertEquals(LandscapeGestureKind.EPISODE,
+            resolveLandscapeGestureKind(500f, 1000f, 0f, 60f, defaults.copy(leftVertical = LandscapeVerticalGesture.NONE)))
+        // Sideways from the middle still seeks.
+        assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(500f, 1000f, 80f, 10f, defaults))
+        // Outer thirds keep brightness and volume.
+        assertEquals(LandscapeGestureKind.BRIGHTNESS, resolveLandscapeGestureKind(300f, 1000f, 0f, -60f, defaults))
+        assertEquals(LandscapeGestureKind.VOLUME, resolveLandscapeGestureKind(700f, 1000f, 0f, -60f, defaults))
+    }
+
+    @Test fun episodeSwipeNeedsAClearDistance() {
+        // 400 px tall, 80 px minimum: 12% of the height (48 px) is below the minimum, so 80 px decides.
+        assertEquals(0, episodeSwipeStep(-79f, 400f, 80f))
+        assertEquals(1, episodeSwipeStep(-80f, 400f, 80f))
+        assertEquals(-1, episodeSwipeStep(80f, 400f, 80f))
+        assertEquals(0, episodeSwipeStep(0f, 400f, 80f))
+        // A tall container scales the threshold: 12% of 1000 px is 120 px.
+        assertEquals(0, episodeSwipeStep(-100f, 1000f, 80f))
+        assertEquals(1, episodeSwipeStep(-120f, 1000f, 80f))
+    }
 }

@@ -105,8 +105,11 @@ internal fun Modifier.playerPinch(enabled: Boolean, onDecided: (Boolean) -> Unit
  * Taps report where they landed as a fraction of the width. With [onDoubleTap] set, a single tap waits out the
  * double-tap timeout before it fires.
  * A deliberate sideways swipe seeks without first holding. Once a long press starts 2×, movement belongs to
- * that hold until release and cannot become a seek or a landscape adjustment. Vertical portrait swipes still
- * belong to the episode pager; landscape swipes continue to follow the user's gesture settings.
+ * that hold until release and cannot become a seek or a landscape adjustment.
+ * With [landscapeGestures] the picture is split into thirds: a vertical swipe in the left or right third follows its
+ * setting (brightness/volume by default), in the middle third it changes episodes. With [pagerOwnsMiddle] (portrait)
+ * the middle third is left to the surrounding episode pager, which slides the page with the finger, and the outer
+ * thirds claim their swipe before the pager can start; a side whose setting is off still pages.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -125,6 +128,8 @@ internal fun PlayerInteractionLayer(
     /** Non-null in landscape full screen: enables configurable left/right vertical and direct horizontal gestures. */
     landscapeGestures: PlayerGestureSettings? = null,
     onLandscapeVerticalDrag: ((LandscapeGestureKind, LandscapeDragPhase, Float) -> Boolean)? = null,
+    /** Portrait: the middle third's vertical swipe belongs to the episode pager around this layer. */
+    pagerOwnsMiddle: Boolean = false,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val haptics = LocalHapticFeedback.current
@@ -196,7 +201,7 @@ internal fun PlayerInteractionLayer(
                 } else false
             }
         }
-        .pointerInput(enabled, foreground, lifecycle, onSeekDrag != null, hasLandscapeGestures) {
+        .pointerInput(enabled, foreground, lifecycle, onSeekDrag != null, hasLandscapeGestures, pagerOwnsMiddle) {
             if (!enabled || !foreground || (onSeekDrag == null && !hasLandscapeGestures)) return@pointerInput
             var taken = false
             var dragged = 0f
@@ -223,7 +228,7 @@ internal fun PlayerInteractionLayer(
                         val phase = if (commit) SeekDragPhase.END else SeekDragPhase.CANCEL
                         currentSeekDrag?.invoke(phase, landscapeDx / size.width.coerceAtLeast(1))
                     }
-                    LandscapeGestureKind.BRIGHTNESS, LandscapeGestureKind.VOLUME -> {
+                    LandscapeGestureKind.BRIGHTNESS, LandscapeGestureKind.VOLUME, LandscapeGestureKind.EPISODE -> {
                         val phase = if (commit) LandscapeDragPhase.END else LandscapeDragPhase.CANCEL
                         currentLandscapeVerticalDrag?.invoke(mode, phase, landscapeDy)
                     }
@@ -234,7 +239,10 @@ internal fun PlayerInteractionLayer(
             try {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val allowedToStart = if (hasLandscapeGestures) {
+                    // Thirds apply to this touch unless it starts in the middle while the pager owns that column.
+                    val zoneGestures = hasLandscapeGestures &&
+                        !(pagerOwnsMiddle && gestureZone(down.position.x, size.width.toFloat()) == GestureZone.MIDDLE)
+                    val allowedToStart = if (zoneGestures) {
                         landscapeGestureMayStart(
                             down.position.x, down.position.y,
                             size.width.toFloat(), size.height.toFloat(),
@@ -250,7 +258,7 @@ internal fun PlayerInteractionLayer(
                     var landscapeDismissed = false
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (hasLandscapeGestures && event.changes.count { it.pressed } > 1) {
+                        if (zoneGestures && event.changes.count { it.pressed } > 1) {
                             finishLandscape(commit = false)
                             finish(SeekDragPhase.CANCEL)
                             break
@@ -278,7 +286,7 @@ internal fun PlayerInteractionLayer(
                                     landscapeDx += delta.x
                                     currentSeekDrag?.invoke(SeekDragPhase.MOVE, landscapeDx / size.width.coerceAtLeast(1))
                                 }
-                                LandscapeGestureKind.BRIGHTNESS, LandscapeGestureKind.VOLUME -> {
+                                LandscapeGestureKind.BRIGHTNESS, LandscapeGestureKind.VOLUME, LandscapeGestureKind.EPISODE -> {
                                     landscapeDy += delta.y
                                     currentLandscapeVerticalDrag?.invoke(currentMode, LandscapeDragPhase.MOVE, landscapeDy)
                                 }
@@ -291,18 +299,25 @@ internal fun PlayerInteractionLayer(
                             currentSeekDrag?.invoke(SeekDragPhase.MOVE, dragged / size.width.coerceAtLeast(1))
                             continue
                         }
-                        if (hasLandscapeGestures) {
+                        if (zoneGestures) {
                             if (landscapeDismissed) {
                                 change.consume()
                                 continue
                             }
                             val moved = change.position - down.position
                             val slop = viewConfiguration.touchSlop
-                            if (kotlin.math.abs(moved.x) > slop || kotlin.math.abs(moved.y) > slop) {
-                                val settings = currentLandscapeGestures
+                            // ">=": the pager starts dragging at exactly touch slop on its axis, and this layer sees each
+                            // move first (Main pass runs child before parent), so consuming here keeps the pager still.
+                            if (kotlin.math.abs(moved.x) >= slop || kotlin.math.abs(moved.y) >= slop) {
+                                // Portrait keeps its sideways seek regardless of the full-screen horizontal setting.
+                                val settings = currentLandscapeGestures?.let {
+                                    if (pagerOwnsMiddle) it.copy(horizontal = LandscapeHorizontalGesture.SEEK) else it
+                                }
                                 val kind = if (settings != null) {
                                     resolveLandscapeGestureKind(down.position.x, size.width.toFloat(), moved.x, moved.y, settings)
                                 } else null
+                                // A side switched off in portrait leaves the swipe to the pager, untouched, as before.
+                                if (kind == null && pagerOwnsMiddle) break
                                 val canStart = currentWindowFocused && currentEnabled &&
                                     lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                                 when (kind) {
@@ -317,7 +332,7 @@ internal fun PlayerInteractionLayer(
                                             change.consume()
                                         }
                                     }
-                                    LandscapeGestureKind.BRIGHTNESS, LandscapeGestureKind.VOLUME -> {
+                                    LandscapeGestureKind.BRIGHTNESS, LandscapeGestureKind.VOLUME, LandscapeGestureKind.EPISODE -> {
                                         if (canStart && currentLandscapeVerticalDrag?.invoke(kind, LandscapeDragPhase.START, 0f) == true) {
                                             activeLandscapeMode = kind
                                             landscapeDy = 0f

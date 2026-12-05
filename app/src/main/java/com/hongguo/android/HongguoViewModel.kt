@@ -146,7 +146,7 @@ data class HongguoUiState(
     val resumePlayWhenReady: Boolean = true,
     /** 弹幕 rendering preferences; the per-episode comments themselves live in the player layer. */
     val danmaku: DanmakuSettings = DanmakuSettings(),
-    /** Landscape full-screen swipe gestures (brightness/volume/seek); portrait paging is unaffected. */
+    /** Swipe gestures of the picture's outer thirds (brightness/volume) and full-screen horizontal seek. */
     val playerGestures: PlayerGestureSettings = PlayerGestureSettings(),
     /** 播放画面比例：铺满（拉伸，默认）或适应。全局保存，实际是否铺满还要看画面与屏幕的形状。 */
     val videoScaleMode: VideoScaleMode = VideoScaleMode.FILL,

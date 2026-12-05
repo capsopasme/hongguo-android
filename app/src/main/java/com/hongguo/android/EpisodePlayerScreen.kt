@@ -380,11 +380,15 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             scaleBadgeVisible = false
         }
     }
-    val setScaleMode: (VideoScaleMode) -> Unit = { mode ->
-        model.setVideoScaleMode(mode)
-        scaleBadgeText = if (mode == VideoScaleMode.FILL) "画面：铺满（拉伸）" else "画面：适应（原比例）"
+    // One short centred notice for picture-mode changes and episode-swipe limits.
+    val showBadge: (String) -> Unit = { text ->
+        scaleBadgeText = text
         scaleBadgeVisible = true
         scaleBadgeToken++
+    }
+    val setScaleMode: (VideoScaleMode) -> Unit = { mode ->
+        model.setVideoScaleMode(mode)
+        showBadge(if (mode == VideoScaleMode.FILL) "画面：铺满（拉伸）" else "画面：适应（原比例）")
     }
     // Portrait: fingers apart/together toggle the clean screen, as before. Full screen had no pinch; there it
     // switches 铺满 / 适应 like the official players. Read through State so a rotation never runs a stale action.
@@ -393,6 +397,33 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         else if (scaleChoiceOffered) {
             val wanted = if (apart) VideoScaleMode.FILL else VideoScaleMode.FIT
             if (wanted != state.videoScaleMode) setScaleMode(wanted)
+        }
+    }
+    // 横屏剧集自动转横屏: once the episode's picture is known to be wider than tall, the player turns to landscape,
+    // as 全屏观看 does. Leaving that landscape (back, 退出全屏) means portrait is wanted: no further automatic turn
+    // for this drama (the button still offers it). An episode taller than wide hands an automatic landscape back.
+    var autoLandscape by remember(detail.id) { mutableStateOf(false) }
+    var autoLandscapeDeclined by remember(detail.id) { mutableStateOf(false) }
+    LaunchedEffect(landscape) {
+        if (!landscape && autoLandscape) {
+            autoLandscape = false
+            autoLandscapeDeclined = true
+        }
+    }
+    val knownWidth = playback.videoWidth
+    val knownHeight = playback.videoHeight
+    LaunchedEffect(activeVideo?.requestId, knownWidth, knownHeight, active, inPip, sheetOpen) {
+        val host = activity ?: return@LaunchedEffect
+        if (!active || inPip || sheetOpen || activeVideo == null || knownWidth <= 0 || knownHeight <= 0) return@LaunchedEffect
+        val wide = isLandscapeVideo(knownWidth, knownHeight)
+        val inLandscape = host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (wide && !inLandscape && !autoLandscape && !autoLandscapeDeclined) {
+            autoLandscape = true
+            host.requestPlayerFullScreen(true)
+        } else if (!wide && inLandscape && autoLandscape) {
+            // Cleared first so the orientation change is not read as the viewer leaving landscape.
+            autoLandscape = false
+            host.requestPlayerFullScreen(false)
         }
     }
     val controlsTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
@@ -408,9 +439,14 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         }
     }
     BackHandler(enabled = landscape && !touchLocked, onBack = onPlayerBack)
-    LaunchedEffect(landscape) { cleanScreen = false }
-    LaunchedEffect(landscape, touchLocked, sheetOpen, inPip) {
-        if (!landscape || touchLocked || sheetOpen || inPip) {
+    LaunchedEffect(landscape) {
+        cleanScreen = false
+        // A rotation restarts the gesture layer; nothing from a swipe in progress carries over.
+        verticalGestureActive = false
+        gestureHud = null
+    }
+    LaunchedEffect(touchLocked, sheetOpen, inPip) {
+        if (touchLocked || sheetOpen || inPip) {
             verticalGestureActive = false
             gestureHud = null
         }
@@ -487,15 +523,35 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val card = state.selectedCard ?: DramaCard(detail.id, detail.title, detail.cover, detail.episodes.size, detail.summary)
     // Both option lists open directly above the corresponding button.
     var playerOrigin by remember { mutableStateOf(Offset.Zero) }
+    // Vertical swipes in both orientations: left third brightness, right third volume (or as set), middle third
+    // previous/next episode in full screen (portrait leaves the middle to the pager, which slides with the finger).
+    val episodeSwipeMinPx = with(gestureDensity) { 80.dp.toPx() }
     val landscapeVerticalDrag: (LandscapeGestureKind, LandscapeDragPhase, Float) -> Boolean = vertical@{ kind, phase, totalDy ->
-        if (!landscape || touchLocked || sheetOpen || inPip) return@vertical false
+        if (touchLocked || sheetOpen || inPip) return@vertical false
+        if (kind == LandscapeGestureKind.EPISODE) {
+            return@vertical when (phase) {
+                LandscapeDragPhase.START -> !seeking && !doubleSpeedHeld && activeVideo != null
+                LandscapeDragPhase.MOVE, LandscapeDragPhase.CANCEL -> true
+                LandscapeDragPhase.END -> {
+                    val step = episodeSwipeStep(totalDy, pagerHeightPx.toFloat(), episodeSwipeMinPx)
+                    val target = selected + step
+                    when {
+                        step == 0 -> Unit
+                        target < 0 -> showBadge("已是第一集")
+                        target >= detail.episodes.size -> showBadge("已是最后一集")
+                        else -> model.playEpisode(target)
+                    }
+                    true
+                }
+            }
+        }
         when (phase) {
             LandscapeDragPhase.START -> {
                 if (seeking || doubleSpeedHeld) return@vertical false
                 val start = when (kind) {
                     LandscapeGestureKind.BRIGHTNESS -> brightnessController.readLevel()
                     LandscapeGestureKind.VOLUME -> volumeController.readLevel()
-                    LandscapeGestureKind.HORIZONTAL_SEEK -> return@vertical false
+                    LandscapeGestureKind.HORIZONTAL_SEEK, LandscapeGestureKind.EPISODE -> return@vertical false
                 }
                 verticalGestureStart = start
                 verticalGestureActive = true
@@ -513,7 +569,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 val applied = when (kind) {
                     LandscapeGestureKind.BRIGHTNESS -> brightnessController.applyLevel(next)
                     LandscapeGestureKind.VOLUME -> volumeController.applyLevel(next)
-                    LandscapeGestureKind.HORIZONTAL_SEEK -> return@vertical false
+                    LandscapeGestureKind.HORIZONTAL_SEEK, LandscapeGestureKind.EPISODE -> return@vertical false
                 }
                 gestureHud = kind to applied
                 true
@@ -636,8 +692,10 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                         accessibilityActions = listOf(
                             (if (cleanScreen) "显示控制栏" else "隐藏控制栏") to { cleanScreen = !cleanScreen },
                         ), onSeekDrag = seekDrag,
-                        landscapeGestures = if (landscape) state.playerGestures else null,
-                        onLandscapeVerticalDrag = if (landscape) landscapeVerticalDrag else null)
+                        // Thirds in both orientations; in portrait the middle third stays with the episode pager.
+                        landscapeGestures = state.playerGestures,
+                        onLandscapeVerticalDrag = landscapeVerticalDrag,
+                        pagerOwnsMiddle = !landscape)
                 }
                 when {
                     // The small window shows only the picture, or a small spinner while the next one loads.
@@ -685,7 +743,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             SeekDragBadge(target, playback.durationMs, target - dragFrom, Modifier.align(Alignment.Center))
         }
         AnimatedVisibility(
-            visible = gestureHud != null && landscape && !touchLocked && !inPip && dragFrom == null,
+            visible = gestureHud != null && !touchLocked && !inPip && dragFrom == null,
             modifier = Modifier.align(Alignment.Center),
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(180)),

@@ -15,8 +15,8 @@ android {
         applicationId = "com.hongguo.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("appVersionCode").orElse("56").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.9.0").get()
+        versionCode = providers.gradleProperty("appVersionCode").orElse("57").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.9.1").get()
         buildConfigField("String", "UPDATE_REPOSITORY", "\"capsopasme/hongguo-android\"")
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/capsopasme/hongguo-android/releases/latest/download/update.json\"")
         testInstrumentationRunner = "com.hongguo.android.HongguoTestRunner"

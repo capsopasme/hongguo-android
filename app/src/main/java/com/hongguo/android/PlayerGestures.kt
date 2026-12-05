@@ -78,7 +78,10 @@ enum class LandscapeHorizontalGesture(val key: String, val label: String) {
     }
 }
 
-/** Persisted landscape full-screen gesture assignments; portrait keeps vertical episode paging untouched. */
+/**
+ * Persisted swipe assignments for the outer thirds of the picture, in both orientations: the left third's and the right
+ * third's vertical swipe, and the direct horizontal swipe. The middle third always changes episodes.
+ */
 data class PlayerGestureSettings(
     val leftVertical: LandscapeVerticalGesture = LandscapeVerticalGesture.BRIGHTNESS,
     val rightVertical: LandscapeVerticalGesture = LandscapeVerticalGesture.VOLUME,
@@ -96,8 +99,30 @@ data class PlayerGestureSettings(
     }
 }
 
-/** Active landscape drag gesture kind once direction is locked. */
-internal enum class LandscapeGestureKind { BRIGHTNESS, VOLUME, HORIZONTAL_SEEK }
+/** Active drag gesture kind once direction is locked. EPISODE: a vertical swipe in the middle third (previous/next). */
+internal enum class LandscapeGestureKind { BRIGHTNESS, VOLUME, HORIZONTAL_SEEK, EPISODE }
+
+/** The picture is split into thirds: left (brightness by default), middle (episodes), right (volume by default). */
+internal enum class GestureZone { LEFT, MIDDLE, RIGHT }
+
+internal fun gestureZone(downX: Float, width: Float): GestureZone = when {
+    width <= 0f || downX < width / 3f -> GestureZone.LEFT
+    downX > width * 2f / 3f -> GestureZone.RIGHT
+    else -> GestureZone.MIDDLE
+}
+
+/**
+ * Vertical travel that turns a middle-third swipe into an episode change on release: upward = next, downward =
+ * previous. Shorter swipes change nothing.
+ */
+internal fun episodeSwipeStep(totalDy: Float, containerHeight: Float, minimumPx: Float): Int {
+    val threshold = maxOf(minimumPx, containerHeight * 0.12f)
+    return when {
+        totalDy <= -threshold -> 1
+        totalDy >= threshold -> -1
+        else -> 0
+    }
+}
 
 /** Lifecycle phases for a vertical landscape gesture (brightness or volume). */
 internal enum class LandscapeDragPhase { START, MOVE, END, CANCEL }
@@ -120,8 +145,9 @@ internal fun landscapeGestureMayStart(
     downY >= topEdge && downY <= height - bottomEdge
 
 /**
- * Decides which landscape gesture owns a drag past touch slop, based on dominant axis and starting half.
- * Returns null when the configured action for that direction/side is NONE.
+ * Decides which gesture owns a drag past touch slop, based on dominant axis and starting third: a vertical drag in the
+ * left or right third follows its setting, in the middle third it changes episodes. Returns null when the configured
+ * action for that direction/side is NONE.
  */
 internal fun resolveLandscapeGestureKind(
     downX: Float,
@@ -132,7 +158,11 @@ internal fun resolveLandscapeGestureKind(
 ): LandscapeGestureKind? {
     if (width <= 0f) return null
     return if (abs(dy) >= abs(dx)) {
-        val action = if (downX < width * 0.5f) settings.leftVertical else settings.rightVertical
+        val action = when (gestureZone(downX, width)) {
+            GestureZone.LEFT -> settings.leftVertical
+            GestureZone.RIGHT -> settings.rightVertical
+            GestureZone.MIDDLE -> return LandscapeGestureKind.EPISODE
+        }
         when (action) {
             LandscapeVerticalGesture.BRIGHTNESS -> LandscapeGestureKind.BRIGHTNESS
             LandscapeVerticalGesture.VOLUME -> LandscapeGestureKind.VOLUME
@@ -305,7 +335,7 @@ internal fun PlayerGestureHud(
             percent < 50 -> AppIcons.VolumeDown
             else -> AppIcons.VolumeUp
         }
-        LandscapeGestureKind.HORIZONTAL_SEEK -> return
+        LandscapeGestureKind.HORIZONTAL_SEEK, LandscapeGestureKind.EPISODE -> return
     }
     val label = if (kind == LandscapeGestureKind.BRIGHTNESS) "亮度" else "音量"
     Column(
