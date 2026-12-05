@@ -357,6 +357,43 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         onTogglePlay = togglePlayback)
     // The small window shows only the picture.
     val inPip = pip.active
+    // The player fills the whole window (edge-to-edge), so its size is the area a filled picture must cover.
+    var pagerWidthPx by remember { mutableIntStateOf(0) }
+    var pagerHeightPx by remember { mutableIntStateOf(0) }
+    // Between episodes the size reads 0 until the next format; keeping the last one stops 铺满 from snapping to 适应
+    // and back for a frame.
+    val lastVideoSize = remember(detail.id) { IntArray(2) }
+    if (playback.videoWidth > 0 && playback.videoHeight > 0) {
+        lastVideoSize[0] = playback.videoWidth
+        lastVideoSize[1] = playback.videoHeight
+    }
+    val scaleChoiceOffered = fillAvailable(pagerWidthPx.toFloat(), pagerHeightPx.toFloat(), lastVideoSize[0], lastVideoSize[1])
+    val pictureFilled = pictureFills(state.videoScaleMode, pagerWidthPx.toFloat(), pagerHeightPx.toFloat(),
+        lastVideoSize[0], lastVideoSize[1], inPip)
+    var scaleBadgeText by remember { mutableStateOf("") }
+    var scaleBadgeVisible by remember { mutableStateOf(false) }
+    var scaleBadgeToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(scaleBadgeToken) {
+        if (scaleBadgeVisible) {
+            delay(900)
+            scaleBadgeVisible = false
+        }
+    }
+    val setScaleMode: (VideoScaleMode) -> Unit = { mode ->
+        model.setVideoScaleMode(mode)
+        scaleBadgeText = if (mode == VideoScaleMode.FILL) "画面：铺满（裁去边缘）" else "画面：适应（完整画面）"
+        scaleBadgeVisible = true
+        scaleBadgeToken++
+    }
+    // Portrait: fingers apart/together toggle the clean screen, as before. Full screen had no pinch; there it
+    // switches 铺满 / 适应 like the official players. Read through State so a rotation never runs a stale action.
+    val pinchAction = rememberUpdatedState<(Boolean) -> Unit> { apart ->
+        if (!landscape) cleanScreen = apart
+        else if (scaleChoiceOffered) {
+            val wanted = if (apart) VideoScaleMode.FILL else VideoScaleMode.FIT
+            if (wanted != state.videoScaleMode) setScaleMode(wanted)
+        }
+    }
     val controlsTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         FullScreenControlsMillis, containsIcons = true, containsText = true, containsControls = true,
     ) ?: FullScreenControlsMillis
@@ -383,9 +420,11 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             gestureHud = null
         }
     }
-    // In full screen the controls step aside after a few seconds of playback.
-    LaunchedEffect(landscape, cleanScreen, playback.isPlaying, seeking, verticalGestureActive, sheetOpen, touchLocked, controlsTimeout) {
-        if (landscape && !touchLocked && !cleanScreen && playback.isPlaying && !seeking && !verticalGestureActive && !sheetOpen) {
+    // In full screen the controls step aside after a few seconds of playback. A filled portrait picture reaches the
+    // bottom edge, so burned-in subtitles slide under the title and seek bar; the controls step aside there too.
+    val controlsAutoHide = landscape || pictureFilled
+    LaunchedEffect(controlsAutoHide, cleanScreen, playback.isPlaying, seeking, verticalGestureActive, sheetOpen, touchLocked, controlsTimeout) {
+        if (controlsAutoHide && !touchLocked && !cleanScreen && playback.isPlaying && !seeking && !verticalGestureActive && !sheetOpen) {
             delay(controlsTimeout)
             cleanScreen = true
         }
@@ -447,7 +486,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val card = state.selectedCard ?: DramaCard(detail.id, detail.title, detail.cover, detail.episodes.size, detail.summary)
     // Both option lists open directly above the corresponding button.
     var playerOrigin by remember { mutableStateOf(Offset.Zero) }
-    var pagerHeightPx by remember { mutableIntStateOf(0) }
     val landscapeVerticalDrag: (LandscapeGestureKind, LandscapeDragPhase, Float) -> Boolean = vertical@{ kind, phase, totalDy ->
         if (!landscape || touchLocked || sheetOpen || inPip) return@vertical false
         when (phase) {
@@ -512,13 +550,27 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
+    // Shows the chosen mode; offered only where filling would change the picture without cutting too much away.
+    val scaleButton: @Composable () -> Unit = {
+        val filling = state.videoScaleMode == VideoScaleMode.FILL
+        TextButton(
+            onClick = { setScaleMode(if (filling) VideoScaleMode.FIT else VideoScaleMode.FILL) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.testTag("player_scale")
+                .semantics { contentDescription = if (filling) "画面铺满，点按改为适应" else "画面适应，点按改为铺满" },
+        ) {
+            Text(if (filling) "铺满" else "适应", color = Color.White, fontSize = 13.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black).semantics { testTagsAsResourceId = true }
         .onGloballyPositioned {
             playerOrigin = it.positionInRoot()
+            pagerWidthPx = it.size.width
             pagerHeightPx = it.size.height
         }
-        .playerPinch(active && !sheetOpen && !landscape && !inPip) { cleanScreen = it }) {
+        .playerPinch(active && !sheetOpen && !inPip && !touchLocked) { pinchAction.value(it) }) {
         // One persistent surface across the drama; moves with the active page during manual drags and stays
         // completely untouched during automatic sequential连播.
         if (playback.player != null) {
@@ -527,7 +579,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 val y = if (pagerHeightPx > 0) (offsetPages * pagerHeightPx).roundToInt() else 0
                 IntOffset(0, y)
             }) {
-                VideoSurface(playback, Modifier.fillMaxSize(), keepContentOnReset = true)
+                VideoSurface(playback, Modifier.fillMaxSize(), keepContentOnReset = true, fill = pictureFilled)
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = pictureCover.value }.background(Color.Black))
             }
         }
@@ -638,6 +690,16 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             exit = fadeOut(tween(180)),
         ) {
             renderedGestureHud?.let { (kind, level) -> PlayerGestureHud(kind, level) }
+        }
+        AnimatedVisibility(
+            visible = scaleBadgeVisible && !inPip && dragFrom == null,
+            modifier = Modifier.align(Alignment.Center),
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(180)),
+        ) {
+            Text(scaleBadgeText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = .55f))
+                    .padding(horizontal = 16.dp, vertical = 9.dp).testTag("player_scale_badge"))
         }
         // Holding plays at 2× with the controls gone; the pill says so until release.
         AnimatedVisibility(temporaryDoubleSpeed, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
@@ -755,6 +817,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 Spacer(Modifier.weight(1f))
                 DanmakuControl(enabled = state.danmaku.enabled, onToggle = { model.setDanmakuEnabled(!state.danmaku.enabled) },
                     onSettings = { showDanmaku = true })
+                if (scaleChoiceOffered) scaleButton()
                 if (landscape) qualityButton()
                 TextButton(onClick = { showSpeed = !showSpeed; if (showSpeed) showQuality = false }, modifier = Modifier.testTag("player_speed")
                     .onGloballyPositioned { speedAnchor = it.boundsInRoot() }

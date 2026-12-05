@@ -62,6 +62,47 @@ internal fun fullScreenButtonTop(containerWidth: Float, containerHeight: Float, 
     return (containerHeight + pictureHeight) / 2 + gap
 }
 
+/**
+ * 画面比例。适应：完整画面，形状不同时留黑边；铺满：等比放大到盖满播放区，裁去超出的边缘，从不拉伸变形。
+ * 铺满交给 PlayerView 的 RESIZE_MODE_ZOOM，SurfaceView 的裁切和缩放由显示合成硬件完成，不增加 GPU 负担。
+ */
+internal enum class VideoScaleMode(val key: String) {
+    FIT("fit"),
+    FILL("fill");
+
+    companion object {
+        internal const val PREF = "player_video_scale"
+        fun fromKey(key: String?): VideoScaleMode = entries.firstOrNull { it.key == key } ?: FIT
+    }
+}
+
+/**
+ * 铺满最多裁掉的画面比例。9:16 竖剧在 20:9 手机竖屏、16:9 横向视频在横屏时都约裁 20%，都在范围内；
+ * 竖屏放横向视频（约 75%）或横屏放竖剧时铺满会只剩中间一小块，这时始终按适应显示。
+ */
+internal const val MaxFillCropFraction = .25f
+
+/** 形状几乎一致时铺满看不出差别，不提供切换。 */
+internal const val MinFillCropFraction = .02f
+
+/** 铺满时会被裁掉的画面比例（按较长的那一边算）：0 表示画面与播放区形状相同。尺寸未知时为 0。 */
+internal fun fillCropFraction(containerWidth: Float, containerHeight: Float, videoWidth: Int, videoHeight: Int): Float {
+    if (videoWidth <= 0 || videoHeight <= 0 || containerWidth <= 0f || containerHeight <= 0f) return 0f
+    val container = containerWidth / containerHeight
+    val video = videoWidth.toFloat() / videoHeight
+    val ratio = if (video > container) video / container else container / video
+    return 1f - 1f / ratio
+}
+
+/** 当前画面与播放区的组合是否值得、也适合提供「铺满」。 */
+internal fun fillAvailable(containerWidth: Float, containerHeight: Float, videoWidth: Int, videoHeight: Int): Boolean =
+    fillCropFraction(containerWidth, containerHeight, videoWidth, videoHeight) in MinFillCropFraction..MaxFillCropFraction
+
+/** 实际是否铺满：用户选了铺满、裁切量在范围内，且不在小窗里（小窗比例本就跟随画面）。 */
+internal fun pictureFills(mode: VideoScaleMode, containerWidth: Float, containerHeight: Float,
+                          videoWidth: Int, videoHeight: Int, inPictureInPicture: Boolean): Boolean =
+    mode == VideoScaleMode.FILL && !inPictureInPicture && fillAvailable(containerWidth, containerHeight, videoWidth, videoHeight)
+
 /** The platform rejects small-window ratios outside 1:2.39 – 2.39:1; vertical dramas default to 9:16. */
 internal fun pictureInPictureRatio(width: Int, height: Int): Pair<Int, Int> {
     if (width <= 0 || height <= 0) return 9 to 16

@@ -148,6 +148,8 @@ data class HongguoUiState(
     val danmaku: DanmakuSettings = DanmakuSettings(),
     /** Landscape full-screen swipe gestures (brightness/volume/seek); portrait paging is unaffected. */
     val playerGestures: PlayerGestureSettings = PlayerGestureSettings(),
+    /** 播放画面比例：适应或铺满（等比裁切）。全局保存，实际是否铺满还要看画面与屏幕的形状。 */
+    val videoScaleMode: VideoScaleMode = VideoScaleMode.FIT,
     val themeStyle: AppThemeStyle = AppThemeStyle.IMMERSIVE,
     val themeMode: ThemeMode? = null,
     val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
@@ -204,6 +206,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 LandscapeHorizontalGesture.SEEK,
             ),
         ),
+        videoScaleMode = VideoScaleMode.fromKey(preferences.getString(VideoScaleMode.PREF, null)),
         themeStyle = AppThemeStyle.fromKey(preferences.getString(ThemePreferences.STYLE, null)),
         themeMode = ThemeMode.stored(preferences.getString(ThemePreferences.MODE, null),
             preferences.getBoolean(ThemePreferences.DARK_FOLLOWS_SYSTEM, false)),
@@ -728,6 +731,12 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     fun setLandscapeRightGesture(gesture: LandscapeVerticalGesture) {
         preferences.edit { putString(PlayerGestureSettings.PREF_RIGHT_VERTICAL, gesture.key) }
         mutableState.update { it.copy(playerGestures = it.playerGestures.copy(rightVertical = gesture)) }
+    }
+
+    fun setVideoScaleMode(mode: VideoScaleMode) {
+        if (state.value.videoScaleMode == mode) return
+        preferences.edit { putString(VideoScaleMode.PREF, mode.key) }
+        mutableState.update { it.copy(videoScaleMode = mode) }
     }
 
     fun setLandscapeHorizontalGesture(gesture: LandscapeHorizontalGesture) {

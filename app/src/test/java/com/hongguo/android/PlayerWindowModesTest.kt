@@ -21,6 +21,39 @@ class PlayerWindowModesTest {
         assertEquals(437f + 14f, fullScreenButtonTop(402f, 874f, 0, 0, 14f), .01f)
     }
 
+    @Test fun fillCropMatchesCommonScreens() {
+        // Xiaomi 13 class screen, 1080 × 2400 (20:9): a 9:16 drama loses 20% of its width in portrait,
+        // a 16:9 episode 20% of its height in landscape.
+        assertEquals(.2f, fillCropFraction(1080f, 2400f, 1080, 1920), .001f)
+        assertEquals(.2f, fillCropFraction(2400f, 1080f, 1920, 1080), .001f)
+        // A wide picture in a portrait window would lose three quarters.
+        assertEquals(.747f, fillCropFraction(1080f, 2400f, 1920, 1080), .001f)
+        assertEquals(0f, fillCropFraction(1080f, 2400f, 0, 0), 0f)
+        assertEquals(0f, fillCropFraction(0f, 0f, 1080, 1920), 0f)
+    }
+
+    @Test fun fillIsOfferedOnlyWithinTheCropLimits() {
+        assertTrue(fillAvailable(1080f, 2400f, 1080, 1920))
+        assertTrue(fillAvailable(2400f, 1080f, 1920, 1080))
+        assertFalse(fillAvailable(1080f, 2400f, 1920, 1080))   // wide episode in portrait
+        assertFalse(fillAvailable(2400f, 1080f, 1080, 1920))   // vertical drama in landscape
+        assertFalse(fillAvailable(1080f, 1920f, 1080, 1920))   // same shape: nothing to fill
+        assertFalse(fillAvailable(1080f, 2400f, 0, 0))         // size not known yet
+    }
+
+    @Test fun pictureFillsOnlyWhenChosenAndNotInSmallWindow() {
+        assertTrue(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1080, 1920, inPictureInPicture = false))
+        assertFalse(pictureFills(VideoScaleMode.FIT, 1080f, 2400f, 1080, 1920, inPictureInPicture = false))
+        assertFalse(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1080, 1920, inPictureInPicture = true))
+        assertFalse(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1920, 1080, inPictureInPicture = false))
+    }
+
+    @Test fun scaleModeKeysRoundTripAndDefaultToFit() {
+        VideoScaleMode.entries.forEach { assertEquals(it, VideoScaleMode.fromKey(it.key)) }
+        assertEquals(VideoScaleMode.FIT, VideoScaleMode.fromKey(null))
+        assertEquals(VideoScaleMode.FIT, VideoScaleMode.fromKey("stretch"))
+    }
+
     @Test fun smallWindowRatioStaysWithinPlatformLimits() {
         assertEquals(1080 to 1920, pictureInPictureRatio(1080, 1920))
         assertEquals(9 to 16, pictureInPictureRatio(0, 0))

@@ -518,16 +518,21 @@ internal fun rememberVideoPlayback(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false) {
+internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false,
+                          /** 等比放大铺满并裁去边缘（RESIZE_MODE_ZOOM）；false 为完整显示（RESIZE_MODE_FIT）。 */
+                          fill: Boolean = false) {
+    val resize = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
     AndroidView(factory = { context ->
         PlayerView(context).apply {
             useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            resizeMode = resize
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             setKeepContentOnPlayerReset(keepContentOnReset)
             player = playback.player
         }
     }, update = { view ->
+        // Only a real change relayouts the surface frame; the decoder and surface stay attached.
+        if (view.resizeMode != resize) view.resizeMode = resize
         view.setKeepContentOnPlayerReset(keepContentOnReset)
         view.player = playback.player
         view.keepScreenOn = playback.isPlaying
