@@ -503,15 +503,45 @@ public final class Stream {
         }
     }
 
+    /** Where an unfinished offline copy keeps its verified prefix between attempts (pause, network loss, process death). */
+    public static Path offlinePartFile(Path dir, String vid) {
+        Path out = offlineFile(dir, vid);
+        return out.resolveSibling(out.getFileName().toString().replace(".offline.mp4", ".offline.part"));
+    }
+
+    /** Bytes already saved for an unfinished copy; 0 when there is none. */
+    public static long offlinePartBytes(Path dir, String vid) {
+        try {
+            Path part = offlinePartFile(dir, vid);
+            return Files.isRegularFile(part) ? Files.size(part) : 0;
+        } catch (IOException ignored) {
+            return 0;
+        }
+    }
+
+    /** Removes the finished copy and any unfinished part. */
     public static boolean deleteOffline(Path dir, String vid) {
-        try { return Files.deleteIfExists(offlineFile(dir, vid)); } catch (IOException ignored) { return false; }
+        boolean removed = false;
+        try { removed = Files.deleteIfExists(offlineFile(dir, vid)); } catch (IOException ignored) { }
+        try { removed |= Files.deleteIfExists(offlinePartFile(dir, vid)); } catch (IOException ignored) { }
+        return removed;
+    }
+
+    /** Receives the reader of a running offline copy, so a pause can close its socket instead of waiting on a read. */
+    public interface ReaderSink {
+        void attach(java.io.Closeable reader);
+    }
+
+    public static String saveOffline(Path dir, String vid, VideoTrack track, Progress progress) throws Exception {
+        return saveOffline(dir, vid, track, progress, null);
     }
 
     /**
-     * Save one episode for offline playback. The progressive reader fetches, decrypts and writes each block once;
-     * only layouts it cannot read fall back to the whole-file pipeline (download, decrypt, rewrite).
+     * Save one episode for offline playback. The progressive reader fetches, decrypts and writes each block once and
+     * resumes an earlier attempt from its saved prefix; only layouts it cannot read fall back to the whole-file
+     * pipeline (download, decrypt, rewrite), which always starts over.
      */
-    public static String saveOffline(Path dir, String vid, VideoTrack track, Progress progress) throws Exception {
+    public static String saveOffline(Path dir, String vid, VideoTrack track, Progress progress, ReaderSink sink) throws Exception {
         Path out = offlineFile(dir, vid);
         initializeCache(out.getParent());
         checkCancelled(progress);
@@ -520,44 +550,78 @@ public final class Stream {
         try {
             session = ProgressiveMedia.open(track, progress);
         } catch (ProgressiveMedia.UnsupportedException unsupported) {
+            deleteQuietly(offlinePartFile(dir, vid));
             return prepareTrack(track, out, progress);
         }
         try {
-            return saveOffline(session, out, progress);
+            return saveOffline(session, out, offlinePartFile(dir, vid), progress, sink);
         } finally {
             session.close();
         }
     }
 
-    // Package-private so tests can feed a synthetic progressive session.
     static String saveOffline(ProgressiveMedia.Session session, Path out, Progress progress) throws Exception {
+        Path part = out.resolveSibling(out.getFileName().toString() + ".part");
+        return saveOffline(session, out, part, progress, null);
+    }
+
+    // Package-private so tests can feed a synthetic progressive session.
+    static String saveOffline(ProgressiveMedia.Session session, Path out, Path part, Progress progress, ReaderSink sink)
+            throws Exception {
         Path dir = out.toAbsolutePath().normalize().getParent();
         initializeCache(dir);
         long length = session.length();
         if (length <= 0 || length > MAX_MEDIA_BYTES) throw new IOException("本集文件超出下载容量限制");
         session.passThrough();
-        Path part = Files.createTempFile(dir, "offline-", ".play.tmp");
-        try {
-            try (ProgressiveMedia.Reader reader = session.newReader(); OutputStream os = Files.newOutputStream(part)) {
-                byte[] buffer = new byte[256 * 1024];
-                long at = 0;
+        try (ProgressiveMedia.Reader reader = session.newReader();
+             RandomAccessFile file = new RandomAccessFile(part.toFile(), "rw")) {
+            if (sink != null) sink.attach(reader);
+            long at = verifiedPrefix(reader, file, length);
+            file.setLength(at);
+            file.seek(at);
+            update(progress, "downloading", at, length);
+            byte[] buffer = new byte[256 * 1024];
+            try {
                 while (at < length) {
                     checkCancelled(progress);
                     int n = reader.read(at, buffer, 0, (int) Math.min(buffer.length, length - at));
                     if (n <= 0) throw new IOException("下载中断，请重试");
-                    os.write(buffer, 0, n);
+                    file.write(buffer, 0, n);
                     at += n;
                     update(progress, "downloading", at, length);
                 }
+            } finally {
+                // A stopped attempt keeps its prefix for the next one; make it durable once, not per block.
+                try { file.getFD().sync(); } catch (IOException ignored) { }
             }
-            checkCancelled(progress);
-            validateMp4(part);
-            moveAtomically(part, out);
-            update(progress, "ready", length, length);
-            return out.toAbsolutePath().normalize().toString();
-        } finally {
-            deleteQuietly(part);
         }
+        checkCancelled(progress);
+        validateMp4(part);
+        moveAtomically(part, out);
+        update(progress, "ready", length, length);
+        return out.toAbsolutePath().normalize().toString();
+    }
+
+    /**
+     * How much of an earlier attempt can be kept. The source may have been re-signed or re-routed since, so the last
+     * 64 KB of the saved prefix are read again and compared; any difference (or a different length) starts over.
+     */
+    private static long verifiedPrefix(ProgressiveMedia.Reader reader, RandomAccessFile file, long length) throws IOException {
+        long have = file.length();
+        if (have <= 0) return 0;
+        if (have > length) return 0;
+        int check = (int) Math.min(64 * 1024, have);
+        byte[] saved = new byte[check];
+        file.seek(have - check);
+        file.readFully(saved);
+        byte[] fresh = new byte[check];
+        int done = 0;
+        while (done < check) {
+            int n = reader.read(have - check + done, fresh, done, check - done);
+            if (n <= 0) return 0;
+            done += n;
+        }
+        return java.util.Arrays.equals(saved, fresh) ? have : 0;
     }
 
     private static void copy(Path source, Path target, Progress progress) throws IOException {

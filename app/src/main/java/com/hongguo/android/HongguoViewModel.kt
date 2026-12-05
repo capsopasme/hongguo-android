@@ -1039,6 +1039,14 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         OfflineDownloads.sharedOrNull()?.enqueue(detail, episodes, current.playbackQuality)
     }
 
+    /** Queues the episodes picked in 选择剧集, in episode order. */
+    fun downloadEpisodeIds(ids: Collection<String>) {
+        val current = state.value
+        val detail = current.detail ?: return
+        val wanted = ids.toSet()
+        OfflineDownloads.sharedOrNull()?.enqueue(detail, detail.episodes.filter { it.id in wanted }, current.playbackQuality)
+    }
+
     /**
      * Plays a downloaded episode from its file. The drama opens from the episode list saved with the download, so no
      * details request (and no wait for one to time out offline) stands between the tap and the first frame.

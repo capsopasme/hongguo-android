@@ -527,6 +527,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     }
     val offlineState = offlineFlow?.collectAsStateWithLifecycle(null)?.value
     var showDownload by remember(detail.id) { mutableStateOf(false) }
+    var showDownloadPicker by remember(detail.id) { mutableStateOf(false) }
     val anyFavorite = favorite || (cloudState?.let { account ->
         account.sessionStatus == AccountSessionStatus.LOGGED_IN && account.favorites.any { it.card.id == detail.id }
     } == true)
@@ -813,7 +814,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 
         if (showDownload) {
             val remaining = detail.episodes.size - selected
-            val queued = offlineState != null && offlineState != OfflineState.FAILED
+            val queued = offlineState != null && offlineState != OfflineState.FAILED && offlineState != OfflineState.PAUSED
             AlertDialog(
                 modifier = Modifier.testTag("player_download_dialog"),
                 onDismissRequest = { showDownload = false },
@@ -824,6 +825,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                             OfflineState.DONE -> "本集已下载，断网也能在应用内播放。"
                             OfflineState.DOWNLOADING -> "本集正在下载，可在「存储设置」里查看进度。"
                             OfflineState.QUEUED, OfflineState.WAITING -> "本集已在下载队列中。"
+                            OfflineState.PAUSED -> "本集已暂停下载，点「只下载本集」从暂停处继续。"
                             else -> "下载的剧集只保存在本应用内，用于离线播放。默认仅在 Wi-Fi 且未开省电模式时下载。"
                         }, fontSize = 14.sp)
                         if (!queued) TextButton(onClick = { model.downloadEpisodes(selected, OfflineScope.EPISODE); showDownload = false },
@@ -832,6 +834,8 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                             modifier = Modifier.testTag("player_download_following")) { Text("本集及之后 $remaining 集") }
                         if (detail.episodes.size > 1) TextButton(onClick = { model.downloadEpisodes(selected, OfflineScope.SERIES); showDownload = false },
                             modifier = Modifier.testTag("player_download_series")) { Text("整部剧（${detail.episodes.size} 集）") }
+                        if (detail.episodes.size > 1) TextButton(onClick = { showDownload = false; showDownloadPicker = true },
+                            modifier = Modifier.testTag("player_download_pick")) { Text("选择剧集…") }
                     }
                 },
                 confirmButton = {
@@ -839,6 +843,9 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 },
             )
         }
+
+        if (showDownloadPicker) OfflineEpisodePicker(detail, onDismiss = { showDownloadPicker = false },
+            onDownload = model::downloadEpisodeIds)
 
         // Keep the middle and subtitle area clear. Controls occupy only the lower edge of the frame.
         if (!touchLocked) AnimatedVisibility(!chromeHidden, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
