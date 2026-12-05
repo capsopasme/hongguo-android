@@ -110,6 +110,20 @@ class OfflineDownloadsTest {
         assertEquals(OfflineState.DONE, downloads.state.value.stateOf("101"))
     }
 
+    @Test fun losingTheNetworkMidDownloadWaitsInsteadOfFailingTheQueue() {
+        var online = true
+        val fetches = AtomicInteger()
+        val downloads = manager(reason = { if (online) null else "等待网络" }, fetches = fetches, save = { _, _, _, _ ->
+            online = false
+            throw IOException("连接中断")
+        })
+        downloads.enqueue(detail, episodes, "")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (downloads.state.value.items.any { it.state != OfflineState.WAITING } && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(List(3) { OfflineState.WAITING }, downloads.state.value.items.map { it.state })
+        assertEquals("only the episode in flight was attempted", 1, fetches.get())
+    }
+
     @Test fun removingTheActiveDownloadCancelsItAndLeavesNoFile() {
         val entered = CountDownLatch(1)
         val downloads = manager(save = { _, _, _, _ ->

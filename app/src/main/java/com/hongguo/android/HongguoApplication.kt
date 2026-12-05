@@ -38,7 +38,8 @@ class HongguoApplication : Application() {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = connectivity.activeNetwork ?: return "等待网络"
         val caps = connectivity.getNetworkCapabilities(network) ?: return "等待网络"
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return "等待网络"
+        // INTERNET, not VALIDATED: on mainland networks the stock connectivity probe often fails although the network works.
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "等待网络"
         if (!allowMetered && connectivity.isActiveNetworkMetered) return "等待 Wi-Fi"
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (power.isPowerSaveMode) return "省电模式下暂停"

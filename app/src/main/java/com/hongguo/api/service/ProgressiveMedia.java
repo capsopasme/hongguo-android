@@ -162,6 +162,13 @@ public final class ProgressiveMedia {
             readers.add(defaultReader);
         }
         public long length() { return length; }
+        /**
+         * For one sequential pass (an offline save): blocks fetched from now on bypass the shared memory cache, held
+         * only in the reader's two-block window. Otherwise a whole-episode pass would evict the blocks of the episode
+         * being watched and of the queued next one, and playback would fetch them again.
+         */
+        public void passThrough() { passThrough = true; }
+        private volatile boolean passThrough;
         /** Unique source bytes fetched this session; repeat seeks do not inflate this value. */
         public long downloadedBytes() { synchronized (CACHE_GUARD) { return downloadedBytes; } }
         /** True only while every source block is present; sparse caches are never complete files. */
@@ -374,9 +381,11 @@ public final class ProgressiveMedia {
                 reader.check();
                 synchronized (CACHE_GUARD) {
                     reader.check();
-                    while (cacheBytes + bytes.length > CACHE_LIMIT && !CACHE.isEmpty()) removeCache(CACHE.keySet().iterator().next());
-                    CacheBlock entry = new CacheBlock(this, number, bytes);
-                    blocks.put(number, entry); CACHE.put(entry, entry); cacheBytes += bytes.length;
+                    if (!passThrough) {
+                        while (cacheBytes + bytes.length > CACHE_LIMIT && !CACHE.isEmpty()) removeCache(CACHE.keySet().iterator().next());
+                        CacheBlock entry = new CacheBlock(this, number, bytes);
+                        blocks.put(number, entry); CACHE.put(entry, entry); cacheBytes += bytes.length;
+                    }
                     if (!downloaded.get((int) number)) {
                         downloaded.set((int) number); downloadedBytes += bytes.length;
                     }

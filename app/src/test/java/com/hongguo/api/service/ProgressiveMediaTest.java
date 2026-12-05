@@ -456,6 +456,7 @@ public class ProgressiveMediaTest {
         assertEquals(saved, Stream.offlinePath(offline, "123"));
         int blocks = (encrypted.length + 512 * 1024 - 1) / (512 * 1024);
         assertTrue("each source block is fetched at most once", origin.requests.get() - opening <= blocks);
+        assertFalse("an offline pass leaves the shared playback cache alone", session.isComplete());
         try (java.util.stream.Stream<Path> files = Files.list(offline)) {
             assertEquals("no intermediates remain", 1, files.count());
         }

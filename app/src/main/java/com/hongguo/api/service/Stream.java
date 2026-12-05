@@ -535,6 +535,7 @@ public final class Stream {
         initializeCache(dir);
         long length = session.length();
         if (length <= 0 || length > MAX_MEDIA_BYTES) throw new IOException("本集文件超出下载容量限制");
+        session.passThrough();
         Path part = Files.createTempFile(dir, "offline-", ".play.tmp");
         try {
             try (ProgressiveMedia.Reader reader = session.newReader(); OutputStream os = Files.newOutputStream(part)) {

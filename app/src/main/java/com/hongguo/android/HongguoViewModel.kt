@@ -1022,11 +1022,15 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Queues the episode at [position] (and, with [following], every later one) for in-app offline playback. */
-    fun downloadEpisodes(position: Int, following: Boolean) {
+    /** Queues episodes for in-app offline playback: the one at [position], it and every later one, or the whole drama. */
+    fun downloadEpisodes(position: Int, scope: OfflineScope) {
         val current = state.value
         val detail = current.detail ?: return
-        val episodes = if (following) detail.episodes.drop(position) else listOfNotNull(detail.episodes.getOrNull(position))
+        val episodes = when (scope) {
+            OfflineScope.EPISODE -> listOfNotNull(detail.episodes.getOrNull(position))
+            OfflineScope.FOLLOWING -> detail.episodes.drop(position.coerceAtLeast(0))
+            OfflineScope.SERIES -> detail.episodes
+        }
         OfflineDownloads.sharedOrNull()?.enqueue(detail, episodes, current.playbackQuality)
     }
 
