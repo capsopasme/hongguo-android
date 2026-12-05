@@ -441,6 +441,42 @@ public class ProgressiveMediaTest {
         assertNoPlayableOrPartFiles();
     }
 
+    @Test public void offlineCopyWritesDecryptedEpisodeOnceAndPublishesAtomically() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        byte[] expected = clear(encrypted);
+        Origin origin = new Origin(encrypted);
+        session = open(origin, true, null);
+        int opening = origin.requests.get();
+        Path offline = Files.createDirectories(root.resolve("offline"));
+        Path out = Stream.offlineFile(offline, "123");
+        assertNull(Stream.offlinePath(offline, "123"));
+        String saved = Stream.saveOffline(session, out, null);
+        assertEquals(out.toString(), saved);
+        assertArrayEquals(expected, Files.readAllBytes(out));
+        assertEquals(saved, Stream.offlinePath(offline, "123"));
+        int blocks = (encrypted.length + 512 * 1024 - 1) / (512 * 1024);
+        assertTrue("each source block is fetched at most once", origin.requests.get() - opening <= blocks);
+        try (java.util.stream.Stream<Path> files = Files.list(offline)) {
+            assertEquals("no intermediates remain", 1, files.count());
+        }
+        assertTrue(Stream.deleteOffline(offline, "123"));
+        assertNull(Stream.offlinePath(offline, "123"));
+    }
+
+    @Test public void cancelledOfflineCopyPublishesNothing() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        session = open(new Origin(encrypted), true, null);
+        Path offline = Files.createDirectories(root.resolve("offline"));
+        AtomicInteger updates = new AtomicInteger();
+        Stream.Progress cancelAfterFirstChunk = new Stream.Progress() {
+            @Override public void update(String stage, long done, long total) { updates.incrementAndGet(); }
+            @Override public boolean isCancelled() { return updates.get() > 0; }
+        };
+        assertThrows(InterruptedIOException.class,
+                () -> Stream.saveOffline(session, Stream.offlineFile(offline, "123"), cancelAfterFirstChunk));
+        try (java.util.stream.Stream<Path> files = Files.list(offline)) { assertEquals(0, files.count()); }
+    }
+
     private ProgressiveMedia.Session open(Origin origin, boolean encrypted, Stream.Progress progress) throws Exception {
         Stream.VideoTrack track = new Stream.VideoTrack();
         track.url = "https://media.invalid/test.mp4?signature=private-fixture"; track.encrypt = encrypted;

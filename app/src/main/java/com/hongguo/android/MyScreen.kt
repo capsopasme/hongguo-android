@@ -1224,6 +1224,7 @@ internal fun StorageSettingsScreen(
     updateState: UpdateUiState,
     updateModel: UpdateViewModel,
     onBack: () -> Unit,
+    onOpenOfflineSeries: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1473,6 +1474,7 @@ internal fun StorageSettingsScreen(
                 )
             }
         }
+        OfflineDownloadsSection(onOpenOfflineSeries)
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = CardSurface,
@@ -1492,7 +1494,7 @@ internal fun StorageSettingsScreen(
                     tint = StatusOk,
                 )
                 Text(
-                    text = "清理缓存仅删除临时播放与图片文件，不会移除登录状态、收藏与观看记录。",
+                    text = "清理缓存仅删除临时播放与图片文件，不会移除已下载的剧集、登录状态、收藏与观看记录。",
                     color = Muted,
                     fontSize = 12.sp,
                     lineHeight = 19.sp,

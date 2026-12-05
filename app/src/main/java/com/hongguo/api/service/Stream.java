@@ -484,6 +484,81 @@ public final class Stream {
         }
     }
 
+    /**
+     * In-app offline copies live in a directory the caller owns (app-private files, not cache), so neither the
+     * 512MB cache quota nor 清理缓存 removes them. They are plain MP4 readable only by this app.
+     */
+    public static Path offlineFile(Path dir, String vid) {
+        if (vid == null || !vid.matches("[0-9]{1,30}")) throw new IllegalArgumentException("分集编号无效");
+        return dir.toAbsolutePath().normalize().resolve(vid + ".offline.mp4");
+    }
+
+    /** Only atomically published offline files count; a killed download leaves only .tmp files. */
+    public static String offlinePath(Path dir, String vid) {
+        Path out = offlineFile(dir, vid);
+        try {
+            return Files.isRegularFile(out) && Files.size(out) > 0 ? out.toString() : null;
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    public static boolean deleteOffline(Path dir, String vid) {
+        try { return Files.deleteIfExists(offlineFile(dir, vid)); } catch (IOException ignored) { return false; }
+    }
+
+    /**
+     * Save one episode for offline playback. The progressive reader fetches, decrypts and writes each block once;
+     * only layouts it cannot read fall back to the whole-file pipeline (download, decrypt, rewrite).
+     */
+    public static String saveOffline(Path dir, String vid, VideoTrack track, Progress progress) throws Exception {
+        Path out = offlineFile(dir, vid);
+        initializeCache(out.getParent());
+        checkCancelled(progress);
+        if (track == null || track.url == null || track.url.isEmpty()) throw new IOException("暂时无法获取本集播放信息");
+        ProgressiveMedia.Session session;
+        try {
+            session = ProgressiveMedia.open(track, progress);
+        } catch (ProgressiveMedia.UnsupportedException unsupported) {
+            return prepareTrack(track, out, progress);
+        }
+        try {
+            return saveOffline(session, out, progress);
+        } finally {
+            session.close();
+        }
+    }
+
+    // Package-private so tests can feed a synthetic progressive session.
+    static String saveOffline(ProgressiveMedia.Session session, Path out, Progress progress) throws Exception {
+        Path dir = out.toAbsolutePath().normalize().getParent();
+        initializeCache(dir);
+        long length = session.length();
+        if (length <= 0 || length > MAX_MEDIA_BYTES) throw new IOException("本集文件超出下载容量限制");
+        Path part = Files.createTempFile(dir, "offline-", ".play.tmp");
+        try {
+            try (ProgressiveMedia.Reader reader = session.newReader(); OutputStream os = Files.newOutputStream(part)) {
+                byte[] buffer = new byte[256 * 1024];
+                long at = 0;
+                while (at < length) {
+                    checkCancelled(progress);
+                    int n = reader.read(at, buffer, 0, (int) Math.min(buffer.length, length - at));
+                    if (n <= 0) throw new IOException("下载中断，请重试");
+                    os.write(buffer, 0, n);
+                    at += n;
+                    update(progress, "downloading", at, length);
+                }
+            }
+            checkCancelled(progress);
+            validateMp4(part);
+            moveAtomically(part, out);
+            update(progress, "ready", length, length);
+            return out.toAbsolutePath().normalize().toString();
+        } finally {
+            deleteQuietly(part);
+        }
+    }
+
     private static void copy(Path source, Path target, Progress progress) throws IOException {
         try (InputStream in = Files.newInputStream(source); OutputStream out = Files.newOutputStream(target)) {
             byte[] buffer = new byte[65536];
