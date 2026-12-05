@@ -66,7 +66,7 @@ internal fun fullScreenButtonTop(containerWidth: Float, containerHeight: Float, 
  * 画面比例。适应：完整画面，形状不同时留黑边；铺满：等比放大到盖满播放区，裁去超出的边缘，从不拉伸变形。
  * 铺满交给 PlayerView 的 RESIZE_MODE_ZOOM，SurfaceView 的裁切和缩放由显示合成硬件完成，不增加 GPU 负担。
  */
-internal enum class VideoScaleMode(val key: String) {
+enum class VideoScaleMode(val key: String) {
     FIT("fit"),
     FILL("fill");
 
