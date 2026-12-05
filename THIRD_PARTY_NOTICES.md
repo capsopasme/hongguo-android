@@ -186,3 +186,7 @@ Android 0.8.6 的分集请求格式和响应解析参考 [Amor5207/lvguo-core 1.
 ## 官网访客播放器
 
 官网访客分集校验和片源解析移植自 OOIUa/hongguo-ios 的 `PublicEpisodeSource.swift`（GPL-3.0-only），其公开片源流程参考 jackotom/hongguo-drama v8.0 的 `src/native/hongguo.js`（GPL-3.0）。Android 实现沿用分集开放范围和媒体域名检查，通过独立的匿名 HTTP 客户端读取网页数据。[iOS 源码](https://github.com/OOIUa/hongguo-ios/blob/665868b5275b7d7c02767a32f30a5670a5e71efa/Sources/Networking/PublicEpisodeSource.swift) · [桌面端源码](https://github.com/jackotom/hongguo-drama/blob/8d14d07b3aaf99ecbe6b3ecb8ba2d0308261845d/src/native/hongguo.js)
+
+## 7.4.5.32 真机签名取源
+
+`DeviceSignerV5` 与 `DevicePlaybackV5` 移植自 capsopasme/hongguo-android-cast（GPL-3.0）提交 `87538cc` 的 `PlaybackSignerV5.java`、`RegisteredPlaybackModel.java` 与 `DanmakuSigner.sm3`：7.4.5.32 查询画像、按 `device_id` 派生的真机 Medusa 布局（field21 = 369、flags = 00）和 Cronet UA；金标向量同样来自该仓库的测试。
