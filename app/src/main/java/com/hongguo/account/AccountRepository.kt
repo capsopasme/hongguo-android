@@ -118,6 +118,8 @@ class AccountRepository internal constructor(
     private val mutableState = MutableStateFlow(AccountState(sessionStatus = AccountSessionStatus.RESTORING, busy = true))
     val state: StateFlow<AccountState> = mutableState.asStateFlow()
     private var disk = AccountDisk()
+    /** [disk] holds playback observations that are not yet in the encrypted file; the next save carries them. */
+    private var diskDirty = false
     private var generation = 0L
     private var ownerGeneration = 0L
     private val observationSequence = AtomicLong()
@@ -198,15 +200,27 @@ class AccountRepository internal constructor(
     private fun saveLocked(next: AccountDisk): Boolean = try {
         persistence.save(next)
         disk = next
+        diskDirty = false
         true
     } catch (_: Exception) {
         mutableState.value = mutableState.value.copy(message = "账号资料保存失败，请检查本机空间后重试")
         false
     }
-    private fun cacheChange(g: Long, transform: (AccountCache) -> AccountCache): Boolean = synchronized(lock) {
+    /**
+     * [persist] false keeps the change in memory only. Each save re-encrypts the whole account snapshot through the
+     * Keystore and fsyncs it, so routine playback observations wait for the next save (upload result, pause, leaving
+     * the player) instead of writing every 30 seconds.
+     */
+    private fun cacheChange(g: Long, persist: Boolean = true, transform: (AccountCache) -> AccountCache): Boolean = synchronized(lock) {
         if (generation != g) return@synchronized false
         val uid = disk.profile?.id ?: return@synchronized false
         val next = transform(cacheLocked())
+        if (!persist) {
+            disk = disk.copy(accounts = disk.accounts + (uid to next))
+            diskDirty = true
+            showCacheLocked()
+            return@synchronized true
+        }
         if (!saveLocked(disk.copy(accounts = disk.accounts + (uid to next)))) return@synchronized false
         showCacheLocked()
         true
@@ -694,7 +708,7 @@ class AccountRepository internal constructor(
                 if (previous != null && sameObservation(previous, clean, duration)) {
                     dispatch = expedite && cache.pending.isNotEmpty()
                 } else {
-                    dispatch = cacheChange(generation) { it.copy(
+                    dispatch = cacheChange(generation, persist = expedite) { it.copy(
                         pending = (it.pending + (entry.card.id to pending)).entries.toList().takeLast(200).associate { row -> row.toPair() },
                         history = normalizeHistory(listOf(clean) + it.history.filterNot { row -> row.card.id == clean.card.id })) }
                 }
@@ -774,6 +788,8 @@ class AccountRepository internal constructor(
                     }
                 } finally {
                     synchronized(lock) {
+                        // A failed or empty upload still makes the pending observations durable, with one save.
+                        if (generation == g && diskDirty) saveLocked(disk)
                         if (generation == g && progressTaskId == taskId) {
                             progressJob = null; progressWriting = false
                             // Retry only on later playback/explicit refresh, avoiding a network failure loop.

@@ -773,10 +773,30 @@ class AccountRepositoryTest {
         val owner = repo.ownerKey
         api.onUpload = { api.onUpload = null; repo.reportProgress(entry.copy(positionMs = 20000), 60000, false, owner) }
         repo.reportProgress(entry, 60000, true, owner); runCurrent()
-        assertEquals(20000L, store.value.accounts.getValue(uid).pending.getValue(card.id).entry.positionMs)
+        // The routine observation stays pending in memory; it is written with the next upload result.
+        assertEquals(1, repo.state.value.pendingProgressCount)
         advanceTimeBy(15000); runCurrent()
         assertEquals(2, api.uploaded.size)
+        assertEquals(20000L, api.uploaded.last().position)
         assertTrue(store.value.accounts.getValue(uid).pending.isEmpty())
+    }
+
+    @Test fun routineProgressIsWrittenOncePerUploadNotPerObservation() = runTest {
+        val store = signedStore(); val api = Gateway()
+        val repo = repository(store, api); runCurrent(); repo.setSyncEnabled(true)
+        val owner = repo.ownerKey
+        repo.reportProgress(entry, 60000, false, owner); runCurrent()
+        assertEquals(1, api.uploaded.size)
+        val writes = store.writes
+        repo.reportProgress(entry.copy(positionMs = 14000), 60000, false, owner); runCurrent()
+        repo.reportProgress(entry.copy(positionMs = 18000), 60000, false, owner); runCurrent()
+        assertEquals("observations wait in memory for the upload", writes, store.writes)
+        advanceTimeBy(15000); runCurrent()
+        assertEquals(18000L, api.uploaded.last().position)
+        assertEquals("one encrypted save after the upload", writes + 1, store.writes)
+        repo.reportProgress(entry.copy(positionMs = 22000), 60000, true, owner)
+        runCurrent()
+        assertTrue("a forced observation (pause, leaving) is saved at once", store.writes > writes + 1)
     }
 
     @Test fun uncertainFavoriteIsPersistedBeforeWriteAndNeverAutomaticallyReplayed() = runTest {
