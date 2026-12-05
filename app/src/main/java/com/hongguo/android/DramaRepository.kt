@@ -189,6 +189,10 @@ class DramaRepository {
         var handedOff = false
         try {
             val result = runInterruptible(Dispatchers.IO) {
+                // A downloaded episode plays from its own file, with no request at all.
+                OfflineDownloads.sharedOrNull()?.pathFor(episode.id)?.let {
+                    return@runInterruptible PreparedVideo(episode.id, it)
+                }
                 Stream.cachedPath(episode.id, quality)?.let { return@runInterruptible PreparedVideo(episode.id, it) }
                 var opening = true
                 val listener = object : Stream.Progress {

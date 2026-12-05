@@ -544,6 +544,20 @@ internal object AppIcons {
         }
     }
 
+    val Download: ImageVector by lazy {
+        icon("Download") {
+            strokePath {
+                moveTo(12.0f, 4.2f); lineTo(12.0f, 14.6f)
+                moveTo(7.6f, 10.4f); lineTo(12.0f, 14.8f); lineTo(16.4f, 10.4f)
+                moveTo(5.0f, 16.6f); lineTo(5.0f, 18.2f)
+                arcTo(1.8f, 1.8f, 0f, false, false, 6.8f, 20.0f)
+                lineTo(17.2f, 20.0f)
+                arcTo(1.8f, 1.8f, 0f, false, false, 19.0f, 18.2f)
+                lineTo(19.0f, 16.6f)
+            }
+        }
+    }
+
     val CheckCircle: ImageVector by lazy {
         icon("CheckCircle") {
             strokePath {

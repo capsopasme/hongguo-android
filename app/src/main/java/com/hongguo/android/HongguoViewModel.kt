@@ -877,7 +877,14 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         }
         detailJob = viewModelScope.launch {
             try {
-                val detail = repository.details(card)
+                val detail = try {
+                    repository.details(card)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    // Without the network, a drama with downloaded episodes still opens from its saved episode list.
+                    OfflineDownloads.sharedOrNull()?.seriesFor(card.id)?.toDetail() ?: throw error
+                }
                 if (version != detailVersion || !currentCoroutineContext().isActive || accounts.state.value.profile?.id != historyOwner) return@launch
                 val watched = resume ?: visibleHistoryFor(card.id, historyOwner)
                 val checkpoint = watched?.let { historyResume(detail.episodes, it) }
@@ -1013,6 +1020,20 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    /** Queues the episode at [position] (and, with [following], every later one) for in-app offline playback. */
+    fun downloadEpisodes(position: Int, following: Boolean) {
+        val current = state.value
+        val detail = current.detail ?: return
+        val episodes = if (following) detail.episodes.drop(position) else listOfNotNull(detail.episodes.getOrNull(position))
+        OfflineDownloads.sharedOrNull()?.enqueue(detail, episodes, current.playbackQuality)
+    }
+
+    /** Opens a drama from the downloads list; without the network it falls back to the saved episode list. */
+    fun openOfflineSeries(seriesId: String) {
+        val series = OfflineDownloads.sharedOrNull()?.seriesFor(seriesId) ?: return
+        openDrama(series.toCard())
     }
 
     fun cancelPreparation() {

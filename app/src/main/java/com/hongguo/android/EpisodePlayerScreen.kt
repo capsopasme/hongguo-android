@@ -58,6 +58,7 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -121,7 +122,9 @@ import com.hongguo.android.danmaku.DanmakuPrefs
 import androidx.media3.common.Player
 import android.widget.Toast
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import java.util.Locale
 
 @Composable
@@ -517,6 +520,13 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val favorite = state.chaseFavorites.any { it.entry.card.id == detail.id }
     val cloudState = accountModel?.state?.collectAsStateWithLifecycle()?.value
     val favoriteBusy = cloudState?.favoriteBusyIds?.contains(detail.id) == true
+    // Only the current episode's download state reaches this screen, so progress ticks never recompose the player.
+    val currentEpisodeId = detail.episodes.getOrNull(selected)?.id
+    val offlineFlow = remember(currentEpisodeId) {
+        OfflineDownloads.sharedOrNull()?.state?.map { it.stateOf(currentEpisodeId.orEmpty()) }?.distinctUntilChanged()
+    }
+    val offlineState = offlineFlow?.collectAsStateWithLifecycle(null)?.value
+    var showDownload by remember(detail.id) { mutableStateOf(false) }
     val anyFavorite = favorite || (cloudState?.let { account ->
         account.sessionStatus == AccountSessionStatus.LOGGED_IN && account.favorites.any { it.card.id == detail.id }
     } == true)
@@ -801,6 +811,33 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = top.dp))
         }
 
+        if (showDownload) {
+            val remaining = detail.episodes.size - selected
+            AlertDialog(
+                modifier = Modifier.testTag("player_download_dialog"),
+                onDismissRequest = { showDownload = false },
+                title = { Text("下载到本机") },
+                text = {
+                    Text(when (offlineState) {
+                        OfflineState.DONE -> "本集已下载，断网也能在应用内播放。"
+                        OfflineState.DOWNLOADING -> "本集正在下载，可在「存储设置 › 已下载」查看进度。"
+                        OfflineState.QUEUED, OfflineState.WAITING -> "本集已在下载队列中。"
+                        else -> "下载的剧集只保存在本应用内，用于离线播放。默认仅在 Wi-Fi 且未开省电模式时下载。"
+                    }, fontSize = 14.sp)
+                },
+                confirmButton = {
+                    if (remaining > 1) TextButton(onClick = { model.downloadEpisodes(selected, following = true); showDownload = false },
+                        modifier = Modifier.testTag("player_download_following")) { Text("本集及之后 $remaining 集") }
+                },
+                dismissButton = {
+                    if (offlineState == null || offlineState == OfflineState.FAILED)
+                        TextButton(onClick = { model.downloadEpisodes(selected, following = false); showDownload = false },
+                            modifier = Modifier.testTag("player_download_one")) { Text("只下载本集") }
+                    else TextButton(onClick = { showDownload = false }) { Text("知道了") }
+                },
+            )
+        }
+
         // Keep the middle and subtitle area clear. Controls occupy only the lower edge of the frame.
         if (!touchLocked) AnimatedVisibility(!chromeHidden, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
         Column(Modifier.fillMaxWidth()
@@ -827,6 +864,17 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                     Icon(AppIcons.ChevronRight, null, tint = Color.White.copy(alpha = .8f), modifier = Modifier.size(22.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (OfflineDownloads.sharedOrNull() != null) IconButton(onClick = { showDownload = true },
+                        modifier = Modifier.testTag("player_download").semantics {
+                            contentDescription = when (offlineState) {
+                                OfflineState.DONE -> "本集已下载"
+                                OfflineState.DOWNLOADING, OfflineState.QUEUED, OfflineState.WAITING -> "本集下载中"
+                                else -> "下载"
+                            }
+                        }) {
+                        Icon(if (offlineState == OfflineState.DONE) AppIcons.Check else AppIcons.Download, null,
+                            tint = if (offlineState == OfflineState.DONE) Orange else Color.White, modifier = Modifier.size(22.dp))
+                    }
                     qualityButton()
                     TextButton(onClick = { model.toggleFavorite(card) }, enabled = !favoriteBusy, modifier = Modifier.testTag("player_favorite_options")
                         .semantics { contentDescription = if (anyFavorite) "取消收藏" else "收藏" }) {
