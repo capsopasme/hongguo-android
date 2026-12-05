@@ -267,7 +267,7 @@ class MainActivity : ComponentActivity() {
                                 AppTab.ABOUT -> AboutSoftwareScreen(updateState, updateModel, model::closeAbout)
                                 AppTab.PLAY_HISTORY -> PlayHistoryScreen(tabState, model)
                                 AppTab.LOCAL_FAVORITES -> LocalFavoritesScreen(tabState, model)
-                                AppTab.OFFLINE_DOWNLOADS -> OfflineDownloadsScreen(model::closeMyLibrary, model::openOfflineSeries)
+                                AppTab.OFFLINE_DOWNLOADS -> OfflineDownloadsScreen(model::closeMyLibrary, model::playOfflineEpisode)
                             }
                             }
                         }

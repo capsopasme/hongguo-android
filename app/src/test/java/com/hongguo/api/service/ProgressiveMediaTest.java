@@ -471,11 +471,71 @@ public class ProgressiveMediaTest {
         AtomicInteger updates = new AtomicInteger();
         Stream.Progress cancelAfterFirstChunk = new Stream.Progress() {
             @Override public void update(String stage, long done, long total) { updates.incrementAndGet(); }
-            @Override public boolean isCancelled() { return updates.get() > 0; }
+            @Override public boolean isCancelled() { return updates.get() > 1; }
         };
-        assertThrows(InterruptedIOException.class,
-                () -> Stream.saveOffline(session, Stream.offlineFile(offline, "123"), cancelAfterFirstChunk));
+        assertThrows(InterruptedIOException.class, () -> Stream.saveOffline(session, Stream.offlineFile(offline, "123"),
+                Stream.offlinePartFile(offline, "123"), cancelAfterFirstChunk, null));
+        assertNull("nothing is published", Stream.offlinePath(offline, "123"));
+        assertTrue("the verified prefix is kept for the next attempt", Stream.offlinePartBytes(offline, "123") > 0);
+        assertTrue(Stream.deleteOffline(offline, "123"));
         try (java.util.stream.Stream<Path> files = Files.list(offline)) { assertEquals(0, files.count()); }
+    }
+
+    @Test public void offlineCopyResumesFromItsSavedPrefixWithoutRefetchingIt() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        byte[] expected = clear(encrypted);
+        Path offline = Files.createDirectories(root.resolve("offline"));
+        Path out = Stream.offlineFile(offline, "123"), part = Stream.offlinePartFile(offline, "123");
+        long prefix = 2L * 1024 * 1024 + 4096;
+        Files.write(part, Arrays.copyOf(expected, (int) prefix));
+        Origin origin = new Origin(encrypted);
+        session = open(origin, true, null);
+        int opening = origin.requests.get();
+        AtomicInteger firstReport = new AtomicInteger(-1);
+        Stream.Progress progress = new Stream.Progress() {
+            @Override public void update(String stage, long done, long total) { firstReport.compareAndSet(-1, (int) done); }
+            @Override public boolean isCancelled() { return false; }
+        };
+        Stream.saveOffline(session, out, part, progress, null);
+        assertArrayEquals(expected, Files.readAllBytes(out));
+        assertFalse(Files.exists(part));
+        assertEquals("progress starts at the resumed offset", prefix, firstReport.get());
+        int remainingBlocks = (int) ((encrypted.length - 1) / (512 * 1024) - (prefix - 64 * 1024) / (512 * 1024) + 1);
+        assertTrue("only the blocks after the prefix (and the one holding its checked tail) are fetched",
+                origin.requests.get() - opening <= remainingBlocks);
+    }
+
+    @Test public void offlineCopyStartsOverWhenTheSavedPrefixNoLongerMatches() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        byte[] expected = clear(encrypted);
+        Path offline = Files.createDirectories(root.resolve("offline"));
+        Path out = Stream.offlineFile(offline, "123"), part = Stream.offlinePartFile(offline, "123");
+        byte[] stale = Arrays.copyOf(expected, 1024 * 1024);
+        stale[stale.length - 10] ^= 0x5a;
+        Files.write(part, stale);
+        session = open(new Origin(encrypted), true, null);
+        Stream.saveOffline(session, out, part, null, null);
+        assertArrayEquals(expected, Files.readAllBytes(out));
+    }
+
+    @Test public void closingTheAttachedReaderStopsAnOfflineCopyPromptly() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        Origin origin = new Origin(encrypted);
+        session = open(origin, true, null);
+        Path offline = Files.createDirectories(root.resolve("offline"));
+        AtomicInteger chunks = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicReference<java.io.Closeable> attached = new java.util.concurrent.atomic.AtomicReference<>();
+        Stream.Progress closeAfterTwoChunks = new Stream.Progress() {
+            @Override public void update(String stage, long done, long total) {
+                if (chunks.incrementAndGet() == 3) {
+                    try { attached.get().close(); } catch (IOException e) { throw new AssertionError(e); }
+                }
+            }
+            @Override public boolean isCancelled() { return false; }
+        };
+        assertThrows(IOException.class, () -> Stream.saveOffline(session, Stream.offlineFile(offline, "123"),
+                Stream.offlinePartFile(offline, "123"), closeAfterTwoChunks, attached::set));
+        assertNull(Stream.offlinePath(offline, "123"));
     }
 
     private ProgressiveMedia.Session open(Origin origin, boolean encrypted, Stream.Progress progress) throws Exception {

@@ -848,7 +848,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     /** Opens the drama and starts its last-watched (or first) episode as soon as the episode list arrives. */
     fun playDrama(card: DramaCard) = openDramaInternal(card, null, autoPlay = true)
 
-    private fun openDramaInternal(card: DramaCard, resume: LibraryEntry?, autoPlay: Boolean = false) {
+    private fun openDramaInternal(card: DramaCard, resume: LibraryEntry?, autoPlay: Boolean = false,
+                                  offlineDetail: DramaDetail? = null) {
         val historyOwner = accounts.state.value.profile?.id
         detailHistoryOwner = historyOwner
         pendingLibrary = resume
@@ -881,7 +882,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         }
         detailJob = viewModelScope.launch {
             try {
-                val detail = try {
+                val detail = offlineDetail ?: try {
                     repository.details(card)
                 } catch (error: CancellationException) {
                     throw error
@@ -1038,10 +1039,25 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         OfflineDownloads.sharedOrNull()?.enqueue(detail, episodes, current.playbackQuality)
     }
 
-    /** Opens a drama from the downloads list; without the network it falls back to the saved episode list. */
-    fun openOfflineSeries(seriesId: String) {
+    /** Queues the episodes picked in 选择剧集, in episode order. */
+    fun downloadEpisodeIds(ids: Collection<String>) {
+        val current = state.value
+        val detail = current.detail ?: return
+        val wanted = ids.toSet()
+        OfflineDownloads.sharedOrNull()?.enqueue(detail, detail.episodes.filter { it.id in wanted }, current.playbackQuality)
+    }
+
+    /**
+     * Plays a downloaded episode from its file. The drama opens from the episode list saved with the download, so no
+     * details request (and no wait for one to time out offline) stands between the tap and the first frame.
+     */
+    fun playOfflineEpisode(seriesId: String, episodeId: String) {
         val series = OfflineDownloads.sharedOrNull()?.seriesFor(seriesId) ?: return
-        openDrama(series.toCard())
+        val episode = series.episodes.firstOrNull { it.id == episodeId } ?: return
+        val card = series.toCard()
+        val saved = visibleHistoryFor(seriesId, accounts.state.value.profile?.id)
+            ?.takeIf { it.episodeId == episodeId && !it.completed }?.positionMs ?: 0
+        openDramaInternal(card, LibraryEntry(card, episode.id, episode.index, saved), autoPlay = true, offlineDetail = series.toDetail())
     }
 
     fun cancelPreparation() {
