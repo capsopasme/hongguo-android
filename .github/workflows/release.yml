@@ -1,7 +1,9 @@
 name: Release APK
 
-# Push a tag v<versionName> (matching app/build.gradle.kts), or run manually with that tag, to build the release APK,
-# run the JVM tests and publish a GitHub release with the APK, update.json (in-app updater) and SHA256SUMS.
+# Every push to main whose versionName (app/build.gradle.kts) has no release yet builds the release APK, runs the JVM
+# tests and publishes release v<versionName> (tag created on that commit) with the APK, update.json (in-app updater)
+# and SHA256SUMS. Run it manually (Actions → Release APK → Run workflow) to rebuild and replace an existing release,
+# for example after adding the signing secrets.
 #
 # Signing: set these repository secrets to sign every release with the same key (required for in-place updates):
 #   HONGGUO_KEYSTORE_BASE64  base64 of the .jks file
@@ -10,30 +12,22 @@ name: Release APK
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to build and (re)publish, e.g. v0.8.8'
-        required: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - uses: actions/setup-java@v4
         with:
@@ -48,11 +42,21 @@ jobs:
           NAME=$(sed -n 's/.*appVersionName").orElse("\([^"]*\)").*/\1/p' app/build.gradle.kts)
           CODE=$(sed -n 's/.*appVersionCode").orElse("\([0-9]*\)").*/\1/p' app/build.gradle.kts)
           if [ -z "$NAME" ] || [ -z "$CODE" ]; then echo "::error::versionName/versionCode not found in app/build.gradle.kts"; exit 1; fi
-          if [ "$TAG" != "v$NAME" ]; then echo "::error::tag $TAG does not match versionName $NAME"; exit 1; fi
+          echo "TAG=v$NAME" >> "$GITHUB_ENV"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          # A plain push never replaces a published version; bump versionName or run the workflow manually.
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && gh release view "v$NAME" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$NAME already exists; nothing to do."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Prepare signing key
+        if: steps.version.outputs.skip != 'true'
         id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.HONGGUO_KEYSTORE_BASE64 }}
@@ -86,6 +90,7 @@ jobs:
           fi
 
       - name: Build release APK
+        if: steps.version.outputs.skip != 'true'
         run: |
           set -o pipefail
           ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -99,6 +104,7 @@ jobs:
           done || true
 
       - name: Run JVM tests
+        if: steps.version.outputs.skip != 'true'
         run: |
           set -o pipefail
           ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"
@@ -111,6 +117,7 @@ jobs:
           done || true
 
       - name: Assemble release assets
+        if: steps.version.outputs.skip != 'true'
         env:
           NAME: ${{ steps.version.outputs.name }}
           CODE: ${{ steps.version.outputs.code }}
@@ -152,6 +159,7 @@ jobs:
           (cd dist && sha256sum "$APK" "hongguo-android-$NAME-source.zip" update.json > "SHA256SUMS-$NAME.txt")
 
       - name: Publish release
+        if: steps.version.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ steps.version.outputs.name }}
@@ -161,5 +169,5 @@ jobs:
             gh release edit "$TAG" --title "$TAG" --notes-file dist/notes.md
             gh release upload "$TAG" $FILES --clobber
           else
-            gh release create "$TAG" $FILES --title "$TAG" --notes-file dist/notes.md --latest
+            gh release create "$TAG" $FILES --target "$GITHUB_SHA" --title "$TAG" --notes-file dist/notes.md --latest
           fi
