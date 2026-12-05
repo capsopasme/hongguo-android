@@ -42,7 +42,12 @@ import javax.net.ssl.SSLException;
 /** On-demand Range transport exposing a clear, same-offset virtual MP4 to Media3. No local server. */
 public final class ProgressiveMedia {
     private ProgressiveMedia() {}
-    private static final int BLOCK_BYTES = 256 * 1024;
+    /**
+     * One Range request per block. 512 KB halves the request count of the former 256 KB (an episode of 20 MB is about
+     * 40 requests) so the radio finishes each burst sooner, while the first block still arrives quickly enough for
+     * the first frame.
+     */
+    private static final int BLOCK_BYTES = 512 * 1024;
     private static final long MAX_SOURCE_BYTES = 512L * 1024 * 1024;
     /**
      * Fetched blocks live only in memory: nothing is written to flash while streaming. 24 MB holds well over a minute
@@ -422,6 +427,7 @@ public final class ProgressiveMedia {
                 HttpURLConnection connection;
                 try { connection = factory.open(next); }
                 catch (IOException failure) { reader.check(); throw sanitized(failure, "媒体连接暂时失败，请重试"); }
+                boolean completed = false;
                 try {
                     reader.attach(connection);
                     connection.setConnectTimeout(8000); connection.setReadTimeout(10000);
@@ -491,6 +497,10 @@ public final class ProgressiveMedia {
                     if (switching) switchedDuringRead = true;
                     activeSource = candidate;
                     if (!next.equals(origin)) synchronized (landings) { landings.put(candidate, next); }
+                    // The body was read to its declared end and closed, so the platform returns the socket to its
+                    // keep-alive pool. disconnect() here would close it and make the next block pay for a new TCP
+                    // and TLS handshake; it stays for the failure paths below.
+                    completed = true;
                     return bytes;
                 } catch (IOException failure) {
                     // A failed landing host must not stick: the retry goes back through the source address.
@@ -500,7 +510,7 @@ public final class ProgressiveMedia {
                     if (failure instanceof UnsupportedException || failure instanceof InterruptedIOException
                             || failure instanceof TerminalFailure || failure instanceof CdnUnavailable) throw failure;
                     throw sanitized(failure, "媒体分段暂时读取失败，请重试");
-                } finally { reader.detach(connection); connection.disconnect(); }
+                } finally { reader.detach(connection); if (!completed) connection.disconnect(); }
             }
             throw new IOException("媒体重定向异常");
         }

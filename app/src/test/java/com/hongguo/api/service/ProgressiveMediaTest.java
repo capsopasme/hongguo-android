@@ -63,6 +63,7 @@ public class ProgressiveMediaTest {
         read(reader, seek, 200);
         assertEquals("repeated seek reuses the committed block", initialRequests + 1, origin.requests.get());
         reader.close();
+        assertEquals("fully read blocks leave their sockets to keep-alive", 0, origin.disconnects.get());
         assertNoPlayableOrPartFiles();
     }
 
@@ -298,7 +299,7 @@ public class ProgressiveMediaTest {
         int before = primary.requests.get();
         primary.status = 302;
         primary.location = "https://unexpected.invalid/file.mp4";
-        session.read(1024 * 1024 + 256 * 1024, new byte[16], 0, 16);
+        session.read(1024 * 1024 + 512 * 1024, new byte[16], 0, 16);
         assertEquals(before + 1, primary.requests.get());
         assertTrue("mirror serves the block after the landing host is rejected", backup.requests.get() >= 1);
     }
@@ -313,7 +314,7 @@ public class ProgressiveMediaTest {
         int before = primary.requests.get();
         primary.status = 302;
         primary.location = "http://unexpected.invalid/file.mp4";
-        try { session.read(1024 * 1024 + 256 * 1024, new byte[16], 0, 16); fail(); }
+        try { session.read(1024 * 1024 + 512 * 1024, new byte[16], 0, 16); fail(); }
         catch (IOException expected) { }
         assertEquals(before + 1, primary.requests.get());
         assertEquals(0, backup.requests.get());
@@ -530,6 +531,7 @@ public class ProgressiveMediaTest {
     private static final class Origin implements ProgressiveMedia.ConnectionFactory {
         final byte[] bytes;
         final AtomicInteger requests = new AtomicInteger();
+        final AtomicInteger disconnects = new AtomicInteger();
         final CountDownLatch entered = new CountDownLatch(1);
         volatile int status = 206, gatedBlock = -1;
         volatile boolean wrongRange, truncated;
@@ -546,7 +548,7 @@ public class ProgressiveMediaTest {
                 long start, end;
                 public void connect() {}
                 public boolean usingProxy() { return false; }
-                public void disconnect() { disconnected = true; synchronized (this) { notifyAll(); } }
+                public void disconnect() { disconnects.incrementAndGet(); disconnected = true; synchronized (this) { notifyAll(); } }
                 public int getResponseCode() throws IOException {
                     lastIfRange = getRequestProperty("If-Range");
                     if (failNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) throw new IOException("fixture reset");
