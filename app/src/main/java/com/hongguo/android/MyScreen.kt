@@ -124,6 +124,7 @@ internal fun MyScreen(
             updateState = updateState,
             onSettings = openSettings,
             onAbout = openAbout,
+            onDownloads = model::openOfflineDownloads,
             onQuickUpdate = updateModel::checkForUpdates,
             modifier = menuModifier,
         )
@@ -457,6 +458,7 @@ private fun MyMainMenuCard(
     updateState: UpdateUiState,
     onSettings: () -> Unit,
     onAbout: () -> Unit,
+    onDownloads: () -> Unit,
     onQuickUpdate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -470,6 +472,11 @@ private fun MyMainMenuCard(
             .border(1.dp, Line, shape),
     ) {
         Column {
+            OfflineDownloadsEntry(onDownloads, Modifier.testTag("my_downloads"))
+            HorizontalDivider(
+                color = Line.copy(alpha = 0.55f),
+                modifier = Modifier.padding(start = 64.dp, end = 16.dp),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1224,7 +1231,7 @@ internal fun StorageSettingsScreen(
     updateState: UpdateUiState,
     updateModel: UpdateViewModel,
     onBack: () -> Unit,
-    onOpenOfflineSeries: (String) -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1474,7 +1481,9 @@ internal fun StorageSettingsScreen(
                 )
             }
         }
-        OfflineDownloadsSection(onOpenOfflineSeries)
+        Surface(shape = cardShape, color = CardSurface, modifier = Modifier.fillMaxWidth().border(1.dp, Line, cardShape)) {
+            OfflineDownloadsEntry(onOpenDownloads, Modifier.testTag("storage_offline_downloads"))
+        }
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = CardSurface,
