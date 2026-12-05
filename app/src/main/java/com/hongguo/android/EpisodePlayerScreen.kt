@@ -813,27 +813,29 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
 
         if (showDownload) {
             val remaining = detail.episodes.size - selected
+            val queued = offlineState != null && offlineState != OfflineState.FAILED
             AlertDialog(
                 modifier = Modifier.testTag("player_download_dialog"),
                 onDismissRequest = { showDownload = false },
                 title = { Text("下载到本机") },
                 text = {
-                    Text(when (offlineState) {
-                        OfflineState.DONE -> "本集已下载，断网也能在应用内播放。"
-                        OfflineState.DOWNLOADING -> "本集正在下载，可在「存储设置 › 已下载」查看进度。"
-                        OfflineState.QUEUED, OfflineState.WAITING -> "本集已在下载队列中。"
-                        else -> "下载的剧集只保存在本应用内，用于离线播放。默认仅在 Wi-Fi 且未开省电模式时下载。"
-                    }, fontSize = 14.sp)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(when (offlineState) {
+                            OfflineState.DONE -> "本集已下载，断网也能在应用内播放。"
+                            OfflineState.DOWNLOADING -> "本集正在下载，可在「存储设置」里查看进度。"
+                            OfflineState.QUEUED, OfflineState.WAITING -> "本集已在下载队列中。"
+                            else -> "下载的剧集只保存在本应用内，用于离线播放。默认仅在 Wi-Fi 且未开省电模式时下载。"
+                        }, fontSize = 14.sp)
+                        if (!queued) TextButton(onClick = { model.downloadEpisodes(selected, OfflineScope.EPISODE); showDownload = false },
+                            modifier = Modifier.testTag("player_download_one")) { Text("只下载本集") }
+                        if (remaining > 1 && selected > 0) TextButton(onClick = { model.downloadEpisodes(selected, OfflineScope.FOLLOWING); showDownload = false },
+                            modifier = Modifier.testTag("player_download_following")) { Text("本集及之后 $remaining 集") }
+                        if (detail.episodes.size > 1) TextButton(onClick = { model.downloadEpisodes(selected, OfflineScope.SERIES); showDownload = false },
+                            modifier = Modifier.testTag("player_download_series")) { Text("整部剧（${detail.episodes.size} 集）") }
+                    }
                 },
                 confirmButton = {
-                    if (remaining > 1) TextButton(onClick = { model.downloadEpisodes(selected, following = true); showDownload = false },
-                        modifier = Modifier.testTag("player_download_following")) { Text("本集及之后 $remaining 集") }
-                },
-                dismissButton = {
-                    if (offlineState == null || offlineState == OfflineState.FAILED)
-                        TextButton(onClick = { model.downloadEpisodes(selected, following = false); showDownload = false },
-                            modifier = Modifier.testTag("player_download_one")) { Text("只下载本集") }
-                    else TextButton(onClick = { showDownload = false }) { Text("知道了") }
+                    TextButton(onClick = { showDownload = false }, modifier = Modifier.testTag("player_download_close")) { Text("关闭") }
                 },
             )
         }

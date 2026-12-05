@@ -17,6 +17,8 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+enum class OfflineScope { EPISODE, FOLLOWING, SERIES }
+
 enum class OfflineState { QUEUED, WAITING, DOWNLOADING, DONE, FAILED }
 
 /** One episode saved for in-app offline playback. The file is app-private and is never exported. */
@@ -147,7 +149,8 @@ class OfflineDownloads(
     /** Starts the queue when it has work and is idle. Safe to call often (app start, foreground, screen open). */
     fun kick() {
         synchronized(lock) {
-            if (worker?.isActive == true) return
+            // isCompleted, not isActive: a worker still unwinding a cancel must finish before another one starts.
+            if (worker?.isCompleted == false) return
             if (mutable.value.items.none { it.state == OfflineState.QUEUED || it.state == OfflineState.WAITING }) return
             worker = scope.launch { drain() }
         }
@@ -156,12 +159,13 @@ class OfflineDownloads(
     private suspend fun drain() {
         while (true) {
             val next: OfflineItem
+            // System service calls stay outside the lock, so the UI never waits on them.
+            val reason = conditions(mutable.value.allowMetered)
             synchronized(lock) {
                 val current = mutable.value
                 // Clearing [worker] under the lock before returning lets a kick() racing with this exit start afresh.
                 val pending = current.items.firstOrNull { it.state == OfflineState.QUEUED || it.state == OfflineState.WAITING }
                     ?: run { worker = null; return }
-                val reason = conditions(current.allowMetered)
                 if (reason != null) {
                     commit(current.copy(items = current.items.map {
                         if (it.state == OfflineState.QUEUED || it.state == OfflineState.WAITING) it.copy(state = OfflineState.WAITING, message = reason) else it
@@ -180,9 +184,14 @@ class OfflineDownloads(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                synchronized(lock) { replace(next.copy(state = OfflineState.FAILED, message = describe(error)), persist = true) }
+                // Lost the network (or Wi-Fi) mid-episode: wait for it again instead of failing every queued episode.
+                val waitReason = conditions(mutable.value.allowMetered)
+                synchronized(lock) {
+                    replace(if (waitReason != null) next.copy(state = OfflineState.WAITING, message = waitReason, done = 0, total = 0)
+                        else next.copy(state = OfflineState.FAILED, message = describe(error)), persist = true)
+                }
             } finally {
-                synchronized(lock) { activeId = null }
+                synchronized(lock) { if (activeId == next.episodeId) activeId = null }
             }
         }
     }
