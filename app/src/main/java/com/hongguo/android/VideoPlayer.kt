@@ -6,7 +6,9 @@ import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,14 +45,25 @@ internal fun createVideoPlayer(context: Context, loadControl: DefaultLoadControl
     return ExoPlayer.Builder(app, renderers).setLoadControl(loadControl).build()
 }
 
+/**
+ * Playback position, kept apart from [VideoPlaybackUi]: the progress loop updates it several times a second, and
+ * only the composables that show it (seek bar, time) read it, so the rest of the player page does not recompose
+ * while an episode plays.
+ */
+@Stable
+internal class PlaybackProgress(positionMs: Long = 0L) {
+    var positionMs by mutableLongStateOf(positionMs)
+    var bufferedPositionMs by mutableLongStateOf(0L)
+}
+
 internal data class VideoPlaybackUi(
     val player: ExoPlayer? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val ended: Boolean = false,
-    val positionMs: Long = 0,
     val durationMs: Long = 0,
-    val bufferedPositionMs: Long = 0,
+    /** Same instance for the life of one playback owner; read its fields only where the position is shown. */
+    val progress: PlaybackProgress = PlaybackProgress(),
     val playWhenReady: Boolean = true,
     /** Pauses for a gesture (a page swipe) without touching the user's play/pause intent, status or forced saves. */
     val holdForGesture: (Boolean) -> Unit = {},
@@ -106,14 +119,18 @@ private fun releaseMediaSlot(slot: ActiveMediaSlot?) {
     slot.pinnedPath?.let { Stream.unpin(it) }
 }
 
-/** Snapshot of one player, shared by its listener and the progress loop. */
-private fun videoSnapshot(active: ExoPlayer, playWhenReady: Boolean, holdForGesture: (Boolean) -> Unit): VideoPlaybackUi {
+/** Snapshot of one player, shared by its listener and the progress loop. Also refreshes [progress]. */
+private fun videoSnapshot(active: ExoPlayer, playWhenReady: Boolean, holdForGesture: (Boolean) -> Unit,
+                          progress: PlaybackProgress): VideoPlaybackUi {
     val duration = active.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
     val size = active.videoSize
-    return VideoPlaybackUi(active, active.isPlaying, active.playbackState == Player.STATE_BUFFERING,
-        active.playbackState == Player.STATE_ENDED, active.currentPosition.coerceAtLeast(0), duration,
-        active.bufferedPosition.coerceAtLeast(0), playWhenReady, holdForGesture,
-        (size.width * size.pixelWidthHeightRatio).toInt().coerceAtLeast(0), size.height.coerceAtLeast(0))
+    progress.positionMs = active.currentPosition.coerceAtLeast(0)
+    progress.bufferedPositionMs = active.bufferedPosition.coerceAtLeast(0)
+    return VideoPlaybackUi(player = active, isPlaying = active.isPlaying,
+        isBuffering = active.playbackState == Player.STATE_BUFFERING, ended = active.playbackState == Player.STATE_ENDED,
+        durationMs = duration, progress = progress, playWhenReady = playWhenReady, holdForGesture = holdForGesture,
+        videoWidth = (size.width * size.pixelWidthHeightRatio).toInt().coerceAtLeast(0),
+        videoHeight = size.height.coerceAtLeast(0))
 }
 
 /**
@@ -135,7 +152,8 @@ internal fun rememberVideoPlayback(
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
-    var ui by remember { mutableStateOf(VideoPlaybackUi(positionMs = initialPositionMs.coerceAtLeast(0))) }
+    val progress = remember { PlaybackProgress(initialPositionMs.coerceAtLeast(0)) }
+    var ui by remember { mutableStateOf(VideoPlaybackUi(progress = progress)) }
     var savedRequestId by remember { mutableStateOf<Long?>(null) }
     var lastPosition by remember { mutableStateOf(initialPositionMs.coerceAtLeast(0)) }
     var wantedPlaying by rememberSaveable(video?.requestId) { mutableStateOf(initialPlayWhenReady) }
@@ -167,12 +185,15 @@ internal fun rememberVideoPlayback(
     fun updateSnapshot(active: ExoPlayer) {
         if (!isCurrent(active)) return
         if (slots.current == null) {
-            ui = VideoPlaybackUi(player = active, playWhenReady = latestWantedPlaying.value, holdForGesture = holdForGesture)
+            progress.positionMs = 0L
+            progress.bufferedPositionMs = 0L
+            ui = VideoPlaybackUi(player = active, progress = progress, playWhenReady = latestWantedPlaying.value,
+                holdForGesture = holdForGesture)
             return
         }
         val duration = active.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
         if (duration > 0) slots.currentDurationMs = duration
-        ui = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture)
+        ui = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture, progress)
     }
 
     fun armFirstFrame(active: ExoPlayer, requestId: Long) {
@@ -250,7 +271,8 @@ internal fun rememberVideoPlayback(
                 frameListener = null
                 active.pause()
                 active.release()
-                ui = ui.copy(player = null, isPlaying = false, isBuffering = false, positionMs = lastPosition)
+                progress.positionMs = lastPosition
+                ui = ui.copy(player = null, isPlaying = false, isBuffering = false)
             }
             releaseMediaSlot(oldCurrent)
             releaseMediaSlot(oldQueued)
@@ -498,21 +520,24 @@ internal fun rememberVideoPlayback(
 
     LaunchedEffect(player, enabled) {
         val active = player ?: return@LaunchedEffect
-        var lastSavedAt = 0L
+        // Opening, pausing and leaving already save; the periodic save starts one interval into playback.
+        var lastSavedAt = android.os.SystemClock.elapsedRealtime()
         while (enabled && player === active && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             val currentVideo = slots.current?.video
             if (currentVideo != null) {
-                val snapshot = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture)
+                val snapshot = videoSnapshot(active, active.playWhenReady || slots.gestureHold, holdForGesture, progress)
                 if (snapshot.durationMs > 0) slots.currentDurationMs = snapshot.durationMs
+                // Equal snapshots (position lives in [progress]) leave the page untouched.
                 ui = snapshot
                 val now = android.os.SystemClock.elapsedRealtime()
+                val positionMs = progress.positionMs
                 if (snapshot.isPlaying) model.onPlaybackBuffered(currentVideo.episodeId, currentVideo.requestId,
-                    snapshot.bufferedPositionMs - snapshot.positionMs, snapshot.durationMs - snapshot.positionMs)
+                    progress.bufferedPositionMs - positionMs, snapshot.durationMs - positionMs)
                 // Pause, seek, episode change and leaving the player all force a save at once. While playing, a
                 // periodic save only guards against the process being killed: each one rewrites the whole library
                 // and, when signed in, the encrypted account file with fsync, so it runs every 30 s, not every 2 s.
                 if (now - lastSavedAt >= PeriodicProgressSaveMillis && !snapshot.ended) {
-                    model.savePosition(currentVideo.episodeId, snapshot.positionMs, currentVideo.requestId, snapshot.durationMs)
+                    model.savePosition(currentVideo.episodeId, positionMs, currentVideo.requestId, snapshot.durationMs)
                     lastSavedAt = now
                 }
             }
@@ -525,9 +550,9 @@ internal fun rememberVideoPlayback(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun VideoSurface(playback: VideoPlaybackUi, modifier: Modifier = Modifier, keepContentOnReset: Boolean = false,
-                          /** 等比放大铺满并裁去边缘（RESIZE_MODE_ZOOM）；false 为完整显示（RESIZE_MODE_FIT）。 */
+                          /** 拉伸铺满整个区域（RESIZE_MODE_FILL，不裁切）；false 为等比完整显示（RESIZE_MODE_FIT）。 */
                           fill: Boolean = false) {
-    val resize = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+    val resize = if (fill) AspectRatioFrameLayout.RESIZE_MODE_FILL else AspectRatioFrameLayout.RESIZE_MODE_FIT
     AndroidView(factory = { context ->
         PlayerView(context).apply {
             useController = false

@@ -94,9 +94,9 @@ enum class NavBarStyle(val key: String, val label: String) {
     GLASS("glass", "液态玻璃");
 
     companion object {
-        /** A saved choice wins; otherwise HyperOS (澎湃OS) starts with the glass capsule and other phones with the classic bar. */
-        fun resolve(savedKey: String?, hyperOs: Boolean): NavBarStyle =
-            entries.firstOrNull { it.key == savedKey } ?: if (hyperOs) GLASS else CLASSIC
+        /** Always the classic bar since 0.9.0: 液态玻璃 is switched off, including for a saved glass choice. */
+        @Suppress("UNUSED_PARAMETER")
+        fun resolve(savedKey: String?, hyperOs: Boolean): NavBarStyle = CLASSIC
     }
 }
 

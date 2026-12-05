@@ -443,7 +443,14 @@ internal class DanmakuView(
         override fun run() {
             if (!running) return
             step()
-            if (playingProvider()) postOnAnimation(this) else postDelayed(this, IDLE_POLL_MS)
+            when {
+                // Comments on screen: follow every frame so they scroll smoothly.
+                playingProvider() && active.isNotEmpty() -> postOnAnimation(this)
+                // Playing with an empty screen: a new comment takes its place by its own timestamp, so checking every
+                // 50 ms looks the same while the main thread stays asleep between frames.
+                playingProvider() -> postDelayed(this, EMPTY_POLL_MS)
+                else -> postDelayed(this, IDLE_POLL_MS)
+            }
         }
     }
     private var playingProvider: () -> Boolean = { true }
@@ -464,7 +471,9 @@ internal class DanmakuView(
         if (position > lastEmit) {
             for (comment in loader.between(lastEmit, position)) emit(comment, position)
             lastEmit = position
-            dirty = true
+            // Only comments on screen move. An empty, transparent layer redrawn every Vsync still submits a frame
+            // and holds a 120 Hz panel at its top rate, so nothing is redrawn while there is nothing to show.
+            if (active.isNotEmpty()) dirty = true
         }
         val now = SystemClock.elapsedRealtime()
         if (position > 0 && now - lastPumpAt > 1_000) {
@@ -494,8 +503,14 @@ internal class DanmakuView(
             // The newest comment on this track is the one furthest right, not the one added last:
             // a rotation re-seats comments in on-screen order, so insertion order stops matching age
             // and the leftmost comment would let a new one start too early, on top of the previous.
-            val newest = active.filter { it.track == track }.maxByOrNull { x(it, position) }
-            if (newest == null || x(newest, position) + newest.width < widthF - gapPx) {
+            var newest: Active? = null
+            var newestX = Float.NEGATIVE_INFINITY
+            for (item in active) {
+                if (item.track != track) continue
+                val itemX = x(item, position)
+                if (itemX > newestX) { newest = item; newestX = itemX }
+            }
+            if (newest == null || newestX + newest.width < widthF - gapPx) {
                 active.add(
                     Active(
                         danmaku = comment,
@@ -649,6 +664,8 @@ internal class DanmakuView(
         private const val SEEK_FORWARD_MS = 1_000L
         /** Idle re-check interval; well under [SEEK_FORWARD_MS], so resuming is never mistaken for a jump. */
         private const val IDLE_POLL_MS = 200L
+        /** Re-check interval while playing with no comment on screen. */
+        private const val EMPTY_POLL_MS = 50L
         /** 行距相对字高的倍数；行数用带高除以它之后四舍五入。 */
         /** 行数四舍五入的偏置：0.05 行约等于「边界情况多给一行」。 */
         private const val TRACK_ROUND_BIAS = 0.05f

@@ -63,8 +63,9 @@ internal fun fullScreenButtonTop(containerWidth: Float, containerHeight: Float, 
 }
 
 /**
- * 画面比例。适应：完整画面，形状不同时留黑边；铺满：等比放大到盖满播放区，裁去超出的边缘，从不拉伸变形。
- * 铺满交给 PlayerView 的 RESIZE_MODE_ZOOM，SurfaceView 的裁切和缩放由显示合成硬件完成，不增加 GPU 负担。
+ * 画面比例。适应：等比完整显示，形状不同时留黑边；铺满（默认）：拉伸到盖满整个屏幕，画面不裁切（字幕完整），
+ * 但会略微变形（20:9 手机上约 1.25 倍）。拉伸交给 PlayerView 的 RESIZE_MODE_FILL，SurfaceView 的缩放由显示合成
+ * 硬件完成，不增加 GPU 负担。
  */
 enum class VideoScaleMode(val key: String) {
     FIT("fit"),
@@ -72,20 +73,21 @@ enum class VideoScaleMode(val key: String) {
 
     companion object {
         internal const val PREF = "player_video_scale"
-        fun fromKey(key: String?): VideoScaleMode = entries.firstOrNull { it.key == key } ?: FIT
+        fun fromKey(key: String?): VideoScaleMode = entries.firstOrNull { it.key == key } ?: FILL
     }
 }
 
 /**
- * 铺满最多裁掉的画面比例。9:16 竖剧在 20:9 手机竖屏、16:9 横向视频在横屏时都约裁 20%，都在范围内；
- * 竖屏放横向视频（约 75%）或横屏放竖剧时铺满会只剩中间一小块，这时始终按适应显示。
+ * 铺满允许的最大形状差：画面在一个方向上被拉伸的比例最多约 1.33 倍（按 1 - 1/拉伸倍数 计为 25%）。
+ * 9:16 竖剧在 20:9 手机竖屏、16:9 横向视频在横屏时约 20%，都在范围内；竖屏放横向视频（约 75%）或横屏放竖剧时
+ * 拉伸会严重变形，这时始终按适应显示。
  */
 internal const val MaxFillCropFraction = .25f
 
 /** 形状几乎一致时铺满看不出差别，不提供切换。 */
 internal const val MinFillCropFraction = .02f
 
-/** 铺满时会被裁掉的画面比例（按较长的那一边算）：0 表示画面与播放区形状相同。尺寸未知时为 0。 */
+/** 铺满时画面与屏幕的形状差（1 - 1/拉伸倍数）：0 表示形状相同。尺寸未知时为 0。 */
 internal fun fillCropFraction(containerWidth: Float, containerHeight: Float, videoWidth: Int, videoHeight: Int): Float {
     if (videoWidth <= 0 || videoHeight <= 0 || containerWidth <= 0f || containerHeight <= 0f) return 0f
     val container = containerWidth / containerHeight
@@ -98,7 +100,7 @@ internal fun fillCropFraction(containerWidth: Float, containerHeight: Float, vid
 internal fun fillAvailable(containerWidth: Float, containerHeight: Float, videoWidth: Int, videoHeight: Int): Boolean =
     fillCropFraction(containerWidth, containerHeight, videoWidth, videoHeight) in MinFillCropFraction..MaxFillCropFraction
 
-/** 实际是否铺满：用户选了铺满、裁切量在范围内，且不在小窗里（小窗比例本就跟随画面）。 */
+/** 实际是否铺满：用户选了铺满、形状差在范围内，且不在小窗里（小窗比例本就跟随画面）。 */
 internal fun pictureFills(mode: VideoScaleMode, containerWidth: Float, containerHeight: Float,
                           videoWidth: Int, videoHeight: Int, inPictureInPicture: Boolean): Boolean =
     mode == VideoScaleMode.FILL && !inPictureInPicture && fillAvailable(containerWidth, containerHeight, videoWidth, videoHeight)

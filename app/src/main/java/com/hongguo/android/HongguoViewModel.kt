@@ -148,8 +148,8 @@ data class HongguoUiState(
     val danmaku: DanmakuSettings = DanmakuSettings(),
     /** Landscape full-screen swipe gestures (brightness/volume/seek); portrait paging is unaffected. */
     val playerGestures: PlayerGestureSettings = PlayerGestureSettings(),
-    /** 播放画面比例：适应或铺满（等比裁切）。全局保存，实际是否铺满还要看画面与屏幕的形状。 */
-    val videoScaleMode: VideoScaleMode = VideoScaleMode.FIT,
+    /** 播放画面比例：铺满（拉伸，默认）或适应。全局保存，实际是否铺满还要看画面与屏幕的形状。 */
+    val videoScaleMode: VideoScaleMode = VideoScaleMode.FILL,
     val themeStyle: AppThemeStyle = AppThemeStyle.IMMERSIVE,
     val themeMode: ThemeMode? = null,
     val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
@@ -668,9 +668,11 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         preferences.edit { putString(ThemePreferences.STYLE, style.key) }
         mutableState.update { it.copy(themeStyle = style) }
     }
+    /** 液态玻璃 is switched off: every request resolves to the classic bar. */
     fun setNavBarStyle(style: NavBarStyle) {
-        preferences.edit { putString(ThemePreferences.NAV_BAR_STYLE, style.key) }
-        mutableState.update { it.copy(navBarStyle = style) }
+        val resolved = NavBarStyle.resolve(style.key, SystemRom.isHyperOs)
+        preferences.edit { putString(ThemePreferences.NAV_BAR_STYLE, resolved.key) }
+        mutableState.update { it.copy(navBarStyle = resolved) }
     }
     fun setThemeMode(mode: ThemeMode) {
         preferences.edit { putString(ThemePreferences.MODE, mode.key) }

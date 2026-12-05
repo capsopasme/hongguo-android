@@ -133,13 +133,14 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
             progress = 1f
             return@LaunchedEffect
         }
-        while (current != null && !ended) {
+        // Paused, the bar cannot move; the effect restarts when playback resumes.
+        while (current != null && !ended && !paused) {
             val duration = current.duration
             val pos = current.currentPosition
             if (duration > 0L && pos >= 0L) {
                 progress = (pos.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
             }
-            delay(250L)
+            delay(500L)
         }
     }
     return FeedPreviewUi(

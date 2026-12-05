@@ -108,7 +108,7 @@ private fun tvPreview(card: DramaCard?, model: HongguoViewModel, retry: Int): Tv
             preview.player = null
             runCatching { source?.cancelActiveReads() }
             player?.release()
-            video?.session?.close()
+            com.hongguo.android.releaseSessionAsync(video?.session)
             pinnedPath?.let { Stream.unpin(it) }
         }
     }

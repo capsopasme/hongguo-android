@@ -232,8 +232,8 @@ private fun WatchPlayer(state: HongguoUiState, model: HongguoViewModel, account:
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = .84f)).padding(horizontal = 30.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val status = state.playbackError ?: if (state.preparing) state.preparationStage else state.playbackStatus.replace("上滑观看", "可播放")
-                Text("${libraryPositionLabel(playback.positionMs)} / ${libraryPositionLabel(playback.durationMs)}    $status", color = Color.White, fontSize = 14.sp, maxLines = 2)
-                LinearProgressIndicator(progress = { if (playback.durationMs > 0) (playback.positionMs / playback.durationMs.toFloat()).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
+                Text("${libraryPositionLabel(playback.progress.positionMs)} / ${libraryPositionLabel(playback.durationMs)}    $status", color = Color.White, fontSize = 14.sp, maxLines = 2)
+                LinearProgressIndicator(progress = { if (playback.durationMs > 0) (playback.progress.positionMs / playback.durationMs.toFloat()).coerceIn(0f, 1f) else 0f }, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val playLabel = when {
                         state.playbackError != null -> "重试"

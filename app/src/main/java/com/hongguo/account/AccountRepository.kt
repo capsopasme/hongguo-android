@@ -742,17 +742,28 @@ class AccountRepository internal constructor(
                             cacheLocked().pending.values.toList()
                         }
                     }
-                    for (pending in batch) {
-                        if (!current(g)) return@launch
-                        synchronized(lock) { lastProgressUploadAt = now() }
-                        runInterruptible(io) { gateway.upload(credentials, cloudProgress(pending), pending.entry.card.episodeCount) }
-                        if (!current(g)) return@launch
-                        synchronized(lock) {
-                            lastUploaded[pending.entry.card.id] = pending
-                            lastProgressUploadAt = now()
+                    // Uploaded rows leave the pending list in one encrypted, fsynced save after the batch (also when a
+                    // later upload fails), not one save per row.
+                    val uploaded = ArrayList<PendingProgress>()
+                    try {
+                        for (pending in batch) {
+                            if (!current(g)) return@launch
+                            synchronized(lock) { lastProgressUploadAt = now() }
+                            runInterruptible(io) { gateway.upload(credentials, cloudProgress(pending), pending.entry.card.episodeCount) }
+                            if (!current(g)) return@launch
+                            synchronized(lock) {
+                                lastUploaded[pending.entry.card.id] = pending
+                                lastProgressUploadAt = now()
+                            }
+                            uploaded += pending
                         }
-                        cacheChange(g) { cache -> if (cache.pending[pending.entry.card.id]?.revision == pending.revision)
-                            cache.copy(pending = cache.pending - pending.entry.card.id) else cache }
+                    } finally {
+                        if (uploaded.isNotEmpty() && current(g)) cacheChange(g) { cache ->
+                            var remaining = cache.pending
+                            for (done in uploaded) if (remaining[done.entry.card.id]?.revision == done.revision)
+                                remaining = remaining - done.entry.card.id
+                            if (remaining === cache.pending) cache else cache.copy(pending = remaining)
+                        }
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {

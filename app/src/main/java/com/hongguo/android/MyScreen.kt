@@ -879,15 +879,6 @@ internal fun ThemeStyleScreen(state: HongguoUiState, model: HongguoViewModel, on
                 .fillMaxWidth()
                 .border(1.dp, Line, cardShape),
         ) {
-            NavBarStyleSetting(state.navBarStyle, model::setNavBarStyle)
-        }
-        Surface(
-            shape = cardShape,
-            color = CardSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, Line, cardShape),
-        ) {
             DisplayModeSetting()
         }
     }

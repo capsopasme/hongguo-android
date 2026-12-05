@@ -119,7 +119,7 @@ jobs:
               echo "HONGGUO_KEY_PASSWORD=$KEY_PASS"
             } >> "$GITHUB_ENV"
             echo "temporary=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::signing with repository secrets ${KSV#KS_} / ${SPV#SP_} / ${ALV:-alias from keystore} / ${KPV:-store password}"
+            echo "::notice::signing with repository secrets ${KSV#KS_} / ${SPV#SP_} / ${ALV:+${ALV#AL_}} / ${KPV:+${KPV#KP_}}"
           else
             PASS=$(openssl rand -hex 24)
             echo "::add-mask::$PASS"

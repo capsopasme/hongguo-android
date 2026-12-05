@@ -21,8 +21,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -46,7 +44,12 @@ public final class ProgressiveMedia {
     private ProgressiveMedia() {}
     private static final int BLOCK_BYTES = 256 * 1024;
     private static final long MAX_SOURCE_BYTES = 512L * 1024 * 1024;
-    private static final long CACHE_LIMIT = MAX_SOURCE_BYTES;
+    /**
+     * Fetched blocks live only in memory: nothing is written to flash while streaming. 24 MB holds well over a minute
+     * of 1080p across the playing episode, the queued next one and a home preview, enough for seeking back; older
+     * blocks are dropped first and fetched again if needed.
+     */
+    private static final long CACHE_LIMIT = 24L * 1024 * 1024;
     /** Range reads retried after transient failures (CDN switch, short network drop). Tests shorten the backoff. */
     static final int FETCH_ATTEMPTS = 5;
     static volatile long retryBaseMillis = 400;
@@ -61,9 +64,9 @@ public final class ProgressiveMedia {
     private static final String[] REDIRECT_DOMAINS = {
             "vegslb.com", "idouyinvod.com", "smtcdns.com", "bdcgslb.com"};
     private static final Object CACHE_GUARD = new Object();
-    private static final LinkedHashMap<Path, CacheBlock> CACHE = new LinkedHashMap<>(16, .75f, true);
-    private static final Set<Path> LIVE_DIRS = new HashSet<>();
-    private static final Set<Path> INITIALIZED_ROOTS = new HashSet<>();
+    /** Every session's blocks in least-recently-used order, for the shared [CACHE_LIMIT]. */
+    private static final LinkedHashMap<CacheBlock, CacheBlock> CACHE = new LinkedHashMap<>(16, .75f, true);
+    private static final Set<Path> CLEANED_ROOTS = new HashSet<>();
     private static long cacheBytes;
 
     /** A conservative unsupported layout/transport may be retried with Stream.prepare. */
@@ -109,8 +112,8 @@ public final class ProgressiveMedia {
                 if (!sources.contains(mirror)) sources.add(mirror);
             }
         }
-        Path dir = createSessionDirectory(cacheRoot);
-        Session session = new Session(sources, dir, progress, factory);
+        removeLegacyDiskCache(cacheRoot);
+        Session session = new Session(sources, progress, factory);
         try {
             session.initialize(track, progress, keyResolver);
             checkOpening(progress);
@@ -128,7 +131,6 @@ public final class ProgressiveMedia {
         private int activeSource;
         private boolean switchedDuringRead;
         private Map<String, String> representation = Collections.emptyMap();
-        private final Path dir;
         private final Stream.Progress progress;
         private final ConnectionFactory factory;
         private final ReentrantLock fetchLock = new ReentrantLock(true);
@@ -149,8 +151,8 @@ public final class ProgressiveMedia {
         private byte[] clearMoov;
         private byte[] key;
 
-        private Session(List<URI> sources, Path dir, Stream.Progress progress, ConnectionFactory factory) {
-            this.sources = sources; this.dir = dir; this.progress = progress; this.factory = factory;
+        private Session(List<URI> sources, Stream.Progress progress, ConnectionFactory factory) {
+            this.sources = sources; this.progress = progress; this.factory = factory;
             defaultReader = new Reader(this);
             readers.add(defaultReader);
         }
@@ -343,43 +345,37 @@ public final class ProgressiveMedia {
             reader.holdBlock(number, bytes);
             return bytes;
         }
+        private byte[] cachedBlock(long number) {
+            synchronized (CACHE_GUARD) {
+                CacheBlock cached = blocks.get(number);
+                if (cached == null) return null;
+                CACHE.get(cached);
+                return cached.data;
+            }
+        }
         private byte[] loadBlock(Reader reader, long number) throws IOException {
+            // A block already in memory never waits behind another reader's network fetch.
+            byte[] cached = cachedBlock(number);
+            if (cached != null) return cached;
             boolean locked = false;
             try {
                 while (!(locked = fetchLock.tryLock(100, TimeUnit.MILLISECONDS))) reader.check();
                 reader.check();
-                CacheBlock cached;
-                synchronized (CACHE_GUARD) { cached = blocks.get(number); }
-                if (cached != null) {
-                    // File IO and hashing stay outside the global lock so other sessions (next episode, home preview)
-                    // never wait on this disk read. Only this session writes its blocks, under fetchLock.
-                    byte[] bytes = null;
-                    try { bytes = Files.readAllBytes(cached.path); } catch (IOException ignored) { }
-                    if (bytes != null && bytes.length == cached.size && Arrays.equals(digest(bytes), cached.hash)) {
-                        synchronized (CACHE_GUARD) { CACHE.get(cached.path); }
-                        return bytes;
-                    }
-                    synchronized (CACHE_GUARD) { if (blocks.get(number) == cached) removeCache(cached); }
-                }
+                cached = cachedBlock(number);   // fetched by another reader while this one waited
+                if (cached != null) return cached;
                 long from = number * BLOCK_BYTES;
                 int count = (int) Math.min(BLOCK_BYTES, length - from);
                 byte[] bytes = fetchRetrying(reader, from, count, false);
                 reader.check();
-                Path destination = dir.resolve(number + ".range");
-                Path temporary = Files.createTempFile(dir, "range-", ".part");
-                try {
-                    Files.write(temporary, bytes);
-                    synchronized (CACHE_GUARD) {
-                        reader.check();
-                        while (cacheBytes + bytes.length > CACHE_LIMIT && !CACHE.isEmpty()) removeCache(CACHE.values().iterator().next());
-                        Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                        CacheBlock entry = new CacheBlock(this, number, destination, bytes.length, digest(bytes));
-                        blocks.put(number, entry); CACHE.put(destination, entry); cacheBytes += bytes.length;
-                        if (!downloaded.get((int) number)) {
-                            downloaded.set((int) number); downloadedBytes += bytes.length;
-                        }
+                synchronized (CACHE_GUARD) {
+                    reader.check();
+                    while (cacheBytes + bytes.length > CACHE_LIMIT && !CACHE.isEmpty()) removeCache(CACHE.keySet().iterator().next());
+                    CacheBlock entry = new CacheBlock(this, number, bytes);
+                    blocks.put(number, entry); CACHE.put(entry, entry); cacheBytes += bytes.length;
+                    if (!downloaded.get((int) number)) {
+                        downloaded.set((int) number); downloadedBytes += bytes.length;
                     }
-                } finally { Files.deleteIfExists(temporary); }
+                }
                 emit(progress, "buffering", downloadedBytes(), length);
                 return bytes;
             } catch (InterruptedException e) {
@@ -532,8 +528,6 @@ public final class ProgressiveMedia {
             for (Reader reader : copy) reader.close();
             synchronized (CACHE_GUARD) {
                 for (CacheBlock block : new ArrayList<>(blocks.values())) removeCache(block);
-                LIVE_DIRS.remove(dir);
-                deleteTree(dir);
             }
         }
     }
@@ -596,39 +590,31 @@ public final class ProgressiveMedia {
         final long start, end;
         Span(long start, long end) { this.start = start; this.end = end; }
     }
+    /** Identity equality on purpose: it is the LRU key. Block bytes are immutable once fetched. */
     private static final class CacheBlock {
-        final Session owner; final long number; final Path path; final int size; final byte[] hash;
-        CacheBlock(Session owner, long number, Path path, int size, byte[] hash) {
-            this.owner = owner; this.number = number; this.path = path; this.size = size; this.hash = hash;
-        }
+        final Session owner; final long number; final byte[] data;
+        CacheBlock(Session owner, long number, byte[] data) { this.owner = owner; this.number = number; this.data = data; }
     }
+    /** Caller holds CACHE_GUARD. */
     private static void removeCache(CacheBlock block) {
-        CACHE.remove(block.path); block.owner.blocks.remove(block.number); cacheBytes -= block.size;
-        try { Files.deleteIfExists(block.path); } catch (IOException ignored) { }
+        if (CACHE.remove(block) == null) return;
+        if (block.owner.blocks.get(block.number) == block) block.owner.blocks.remove(block.number);
+        cacheBytes -= block.data.length;
     }
-    private static Path createSessionDirectory(Path root) throws IOException {
+    /** Versions before 0.9.0 wrote every streamed block under progressive-cache/p1-*; delete what they left once. */
+    private static void removeLegacyDiskCache(Path root) {
         Path canonical = root.toAbsolutePath().normalize();
-        synchronized (CACHE_GUARD) {
-            Files.createDirectories(canonical);
-            if (INITIALIZED_ROOTS.add(canonical)) {
-                try (java.util.stream.Stream<Path> files = Files.list(canonical)) {
-                    // Never load an abandoned/incomplete session as a playable or reusable file.
-                    for (Path path : files.toArray(Path[]::new)) if (path.getFileName().toString().startsWith("p1-")
-                            && !LIVE_DIRS.contains(path)) deleteTree(path);
-                }
-            }
-            Path dir = Files.createTempDirectory(canonical, "p1-"); LIVE_DIRS.add(dir); return dir;
-        }
+        synchronized (CLEANED_ROOTS) { if (!CLEANED_ROOTS.add(canonical)) return; }
+        if (!Files.isDirectory(canonical)) return;
+        try (java.util.stream.Stream<Path> files = Files.list(canonical)) {
+            for (Path path : files.toArray(Path[]::new)) if (path.getFileName().toString().startsWith("p1-")) deleteTree(path);
+        } catch (IOException ignored) { }
     }
     private static void deleteTree(Path path) {
         // Only ever called for an explicitly created child of progressive-cache/test cache root.
         try (java.util.stream.Stream<Path> files = Files.walk(path)) {
             files.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (IOException ignored) { } });
         } catch (IOException ignored) { }
-    }
-    private static byte[] digest(byte[] bytes) {
-        try { return MessageDigest.getInstance("SHA-256").digest(bytes); }
-        catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
     }
     private static final class TerminalFailure extends IOException {
         TerminalFailure(String message) { super(message); }

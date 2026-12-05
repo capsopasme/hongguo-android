@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
@@ -130,9 +131,8 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val view = LocalView.current
     val activity = LocalActivity.current
-    // Portrait is the normal vertical-drama view: system bars stay visible (transparent, white icons), so the
-    // system does not treat the app as full screen. Only landscape hides them for full-screen viewing.
-    // Holding for 2× and the clean screen only hide the player's own controls; the system bars stay.
+    // The player is full screen in both orientations (0.9.0): status and navigation bars are hidden, and a swipe from
+    // the edge shows them for a moment. The top bar shows the clock and battery in their place.
     val fullScreen = playerHidesSystemBars(LocalConfiguration.current.orientation)
     val currentFullScreen by rememberUpdatedState(fullScreen)
     // [active] is false while the closing player fades out: the bars and foreground state are handed back at once,
@@ -178,8 +178,9 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
     key(detail.id) { EpisodePager(state, model, detail, accountModel, active) }
 }
 
-/** Full screen (hidden status and navigation bars) only in landscape; portrait keeps the system bars. */
-internal fun playerHidesSystemBars(orientation: Int): Boolean = orientation == Configuration.ORIENTATION_LANDSCAPE
+/** Playback is full screen (hidden status and navigation bars) in every orientation. */
+@Suppress("UNUSED_PARAMETER")
+internal fun playerHidesSystemBars(orientation: Int): Boolean = true
 
 private data class PagerMovement(val scrolling: Boolean, val settled: Int, val synchronizing: Int?)
 
@@ -381,7 +382,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     }
     val setScaleMode: (VideoScaleMode) -> Unit = { mode ->
         model.setVideoScaleMode(mode)
-        scaleBadgeText = if (mode == VideoScaleMode.FILL) "画面：铺满（裁去边缘）" else "画面：适应（完整画面）"
+        scaleBadgeText = if (mode == VideoScaleMode.FILL) "画面：铺满（拉伸）" else "画面：适应（原比例）"
         scaleBadgeVisible = true
         scaleBadgeToken++
     }
@@ -702,7 +703,8 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                     .padding(horizontal = 16.dp, vertical = 9.dp).testTag("player_scale_badge"))
         }
         // Holding plays at 2× with the controls gone; the pill says so until release.
-        AnimatedVisibility(temporaryDoubleSpeed, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
+        AnimatedVisibility(temporaryDoubleSpeed, Modifier.align(Alignment.TopCenter)
+            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility).padding(top = 8.dp),
             enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             Row(Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = .5f))
                 .padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -727,7 +729,8 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 onPictureInPicture = if (pip.supported && activeVideo != null) {
                     { if (!pip.enter()) Toast.makeText(context, "系统未允许小窗播放，可在系统设置中为本应用开启画中画", Toast.LENGTH_LONG).show() }
                 } else null,
-                showSystemStatus = landscape)
+                // The status bar is hidden in both orientations, so the clock and battery always sit here.
+                showSystemStatus = true)
         }
 
         // Just under a picture wider than tall, as in the official app; landscape is already full screen.
@@ -748,7 +751,9 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             .then(if (landscape) Modifier.windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars)
                     .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(start = 9.dp, end = 14.dp, top = 24.dp, bottom = 4.dp)
-                else Modifier.navigationBarsPadding().padding(start = 23.dp, end = 21.dp, top = 14.dp, bottom = 10.dp))) {
+                // Hidden bars still reserve their height, so the seek bar never lands in the home-gesture zone.
+                else Modifier.windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+                    .padding(start = 23.dp, end = 21.dp, top = 14.dp, bottom = 10.dp))) {
             // Full screen shows the title in the top bar, with 收藏 beside it, and keeps nothing above the seek bar:
             // a whole-width title row there was easily hit by mistake and closed the player (issue #5).
             if (!landscape) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -775,10 +780,12 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 }
             }
             val duration = playback.durationMs
-            val fraction = seekFraction ?: if (duration > 0) (playback.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
-            val displayedPosition = seekFraction?.let { (duration * it).toLong() } ?: playback.positionMs
+            // Read here, inside the controls, so position ticks recompose only the visible controls, never the page.
+            val playedMs = playback.progress.positionMs
+            val fraction = seekFraction ?: if (duration > 0) (playedMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+            val displayedPosition = seekFraction?.let { (duration * it).toLong() } ?: playedMs
             val seekBar: @Composable (Modifier) -> Unit = { barModifier -> PlayerSeekBar(value = fraction,
-                bufferedFraction = if (duration > 0) playback.bufferedPositionMs.toFloat() / duration else 0f,
+                bufferedFraction = if (duration > 0) playback.progress.bufferedPositionMs.toFloat() / duration else 0f,
                 onValueChange = { seeking = true; seekFraction = it },
                 onValueChangeFinished = {
                     val video = activeVideo

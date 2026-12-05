@@ -354,20 +354,17 @@ public class ProgressiveMediaTest {
         });
     }
 
-    @Test public void corruptBlockIsRefetchedAndAbandonedCacheIsNeverReused() throws Exception {
+    @Test public void streamedBlocksStayInMemoryAndAbandonedDiskCacheIsRemoved() throws Exception {
         Path abandoned = Files.createDirectories(root.resolve("p1-abandoned"));
         Files.write(abandoned.resolve("0.range"), new byte[300]);
         Origin origin = new Origin(clear(expandMdat(fixture(false), 1024 * 1024)));
         session = open(origin, false, null);
         assertFalse(Files.exists(abandoned));
-        Path block;
-        try (java.util.stream.Stream<Path> paths = Files.walk(root)) {
-            block = paths.filter(p -> p.getFileName().toString().equals("0.range")).findFirst().get();
-        }
-        byte[] damaged = Files.readAllBytes(block); damaged[0] ^= 1; Files.write(block, damaged);
         int requests = origin.requests.get();
         assertArrayEquals(Arrays.copyOfRange(origin.bytes, 0, 8), read(session.newReader(), 0, 8));
-        assertEquals(requests + 1, origin.requests.get());
+        assertEquals("a block fetched while opening is served from memory", requests, origin.requests.get());
+        // Nothing but the (now empty) cache root itself: streaming never writes to flash.
+        try (java.util.stream.Stream<Path> paths = Files.walk(root)) { assertEquals(1, paths.count()); }
         session.close(); session = null;
         try (java.util.stream.Stream<Path> paths = Files.list(root)) { assertEquals(0, paths.count()); }
     }

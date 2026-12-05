@@ -15,8 +15,8 @@ android {
         applicationId = "com.hongguo.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("appVersionCode").orElse("55").get().toInt()
-        versionName = providers.gradleProperty("appVersionName").orElse("0.8.9").get()
+        versionCode = providers.gradleProperty("appVersionCode").orElse("56").get().toInt()
+        versionName = providers.gradleProperty("appVersionName").orElse("0.9.0").get()
         buildConfigField("String", "UPDATE_REPOSITORY", "\"capsopasme/hongguo-android\"")
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"https://github.com/capsopasme/hongguo-android/releases/latest/download/update.json\"")
         testInstrumentationRunner = "com.hongguo.android.HongguoTestRunner"
@@ -32,7 +32,10 @@ android {
     buildTypes {
         release {
             // Release (not debug) for the published APK: a debuggable build runs noticeably slower and warmer.
-            isMinifyEnabled = false
+            // R8 removes unused code from Compose, Media3, OkHttp and BouncyCastle and optimises what remains.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }

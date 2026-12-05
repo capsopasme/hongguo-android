@@ -125,8 +125,9 @@ class MainActivity : ComponentActivity() {
                         AppTab.SEARCH, AppTab.RANK, AppTab.ACCOUNT, AppTab.SETTINGS, AppTab.THEME_STYLE,
                         AppTab.PLAYBACK_SETTINGS, AppTab.ACCOUNT_SETTINGS, AppTab.STORAGE_SETTINGS, AppTab.ABOUT, AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES,
                     )
-                    // 液态玻璃: the bar floats as a liquid-glass capsule and the page runs underneath it.
-                    val floatingNav = showNav && state.navBarStyle == NavBarStyle.GLASS
+                    // 液态玻璃 is switched off (0.9.0): its backdrop recording, blur and AGSL shader cost GPU on every redraw
+                    // of every page. The classic bar is always used; the glass code stays unreachable.
+                    val floatingNav = false
                     val backdrop = rememberGlassBackdrop()
                     val wide = isWideLayout()
                     val glassRail = floatingNav && wide

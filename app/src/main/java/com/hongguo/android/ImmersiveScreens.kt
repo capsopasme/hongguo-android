@@ -3,7 +3,6 @@ package com.hongguo.android
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -396,11 +395,9 @@ private fun FeedPlayButton(card: DramaCard, page: Int, preview: FeedPreviewUi?, 
         preview?.player != null -> preview.progress.coerceIn(0f, 1f)
         else -> 0f
     }
-    val animatedProgress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = tween(260, easing = LinearEasing),
-        label = "immersive_play_progress",
-    )
+    // No tween: progress ticks every 500 ms, and a tween restarted on each tick never settles, so the home page would
+    // render every frame for as long as a preview plays. A step of well under 1% is not visible.
+    val animatedProgress = targetProgress
     val shape = RoundedCornerShape(12.dp)
     val height = if (roomy) 46.dp else 42.dp
     Surface(
