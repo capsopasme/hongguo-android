@@ -149,7 +149,7 @@ data class HongguoUiState(
     /** Swipe gestures of the picture's outer thirds (brightness/volume) and full-screen horizontal seek. */
     val playerGestures: PlayerGestureSettings = PlayerGestureSettings(),
     /** 播放画面比例：铺满（拉伸，默认）或适应。全局保存，实际是否铺满还要看画面与屏幕的形状。 */
-    val videoScaleMode: VideoScaleMode = VideoScaleMode.FILL,
+    val videoScaleMode: VideoScaleMode = VideoScaleMode.FIT,
     val themeStyle: AppThemeStyle = AppThemeStyle.IMMERSIVE,
     val themeMode: ThemeMode? = null,
     val navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,

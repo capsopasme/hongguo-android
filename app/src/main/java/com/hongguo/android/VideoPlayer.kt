@@ -282,9 +282,12 @@ internal fun rememberVideoPlayback(
             if (!enabled || player != null) return
             var created: ExoPlayer? = null
             try {
+                // Short-drama episodes run 1–3 minutes. A 20 s ceiling split one episode into many small downloads,
+                // each waking the radio and holding it through its idle tail; buffering up to 2 minutes (or 32 MB)
+                // fetches most episodes in one or two bursts so the radio can sleep in between.
                 val loadControl = DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(5_000, 20_000, 500, 1_000)
-                    .setTargetBufferBytes(16 * 1024 * 1024)
+                    .setBufferDurationsMs(30_000, 120_000, 500, 1_000)
+                    .setTargetBufferBytes(32 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(true).build()
                 val active = createVideoPlayer(context, loadControl)
                 created = active

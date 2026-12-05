@@ -385,7 +385,19 @@ internal class DanmakuView(
 
     override fun onDetachedFromWindow() {
         emojiPack.removeListener(emojiPackListener)
+        removeCallbacks(frame)
         super.onDetachedFromWindow()
+    }
+
+    /**
+     * The frame loop falls back to a 200 ms poll whenever the player is not playing, which is also the case after the
+     * app goes to the background and the player is released. Stop it while the window is hidden so it cannot wake
+     * the main thread five times a second in the background, and resume it when the window shows again.
+     */
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        removeCallbacks(frame)
+        if (visibility == VISIBLE && running) postOnAnimation(frame)
     }
 
     /** Playback jumped; comments on screen belong to the old position. */

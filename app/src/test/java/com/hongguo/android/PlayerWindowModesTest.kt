@@ -50,8 +50,8 @@ class PlayerWindowModesTest {
 
     @Test fun scaleModeKeysRoundTripAndDefaultToFill() {
         VideoScaleMode.entries.forEach { assertEquals(it, VideoScaleMode.fromKey(it.key)) }
-        assertEquals(VideoScaleMode.FILL, VideoScaleMode.fromKey(null))
-        assertEquals(VideoScaleMode.FILL, VideoScaleMode.fromKey("stretch"))
+        assertEquals(VideoScaleMode.FIT, VideoScaleMode.fromKey(null))
+        assertEquals(VideoScaleMode.FIT, VideoScaleMode.fromKey("stretch"))
     }
 
     @Test fun smallWindowRatioStaysWithinPlatformLimits() {
