@@ -63,8 +63,8 @@ internal fun fullScreenButtonTop(containerWidth: Float, containerHeight: Float, 
 }
 
 /**
- * 画面比例。适应：等比完整显示，形状不同时留黑边；铺满（默认）：拉伸到盖满整个屏幕，画面不裁切（字幕完整），
- * 但会略微变形（20:9 手机上约 1.25 倍）。拉伸交给 PlayerView 的 RESIZE_MODE_FILL，SurfaceView 的缩放由显示合成
+ * 画面比例。适应（默认）：等比完整显示，形状不同时留黑边，画面不变形、不被单向放大；铺满：拉伸到盖满整个屏幕，
+ * 画面不裁切（字幕完整），但会略微变形（20:9 手机上约 1.25 倍），单方向放大也会让画面变软。拉伸交给 PlayerView 的 RESIZE_MODE_FILL，SurfaceView 的缩放由显示合成
  * 硬件完成，不增加 GPU 负担。
  */
 enum class VideoScaleMode(val key: String) {
@@ -73,7 +73,7 @@ enum class VideoScaleMode(val key: String) {
 
     companion object {
         internal const val PREF = "player_video_scale"
-        fun fromKey(key: String?): VideoScaleMode = entries.firstOrNull { it.key == key } ?: FILL
+        fun fromKey(key: String?): VideoScaleMode = entries.firstOrNull { it.key == key } ?: FIT
     }
 }
 
