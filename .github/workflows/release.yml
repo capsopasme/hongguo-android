@@ -36,6 +36,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: List secret names
+        env:
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+        run: |
+          # Names only, never values: shows which signing secrets this repository provides.
+          python3 -c "import json,os; print('::notice::secret names: ' + ', '.join(sorted(k for k in json.loads(os.environ['ALL_SECRETS']) if k.lower() != 'github_token')))"
+
       - name: Read version
         id: version
         run: |
