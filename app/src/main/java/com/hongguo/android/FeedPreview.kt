@@ -42,8 +42,8 @@ internal class FeedPreviewUi(
 )
 
 /**
- * Plays episode 1 of [card] like a short-video feed. One player for the settled page only: a new page, [enabled]
- * turning false (detail or full player open, page leaving) or the app stopping releases it. A preview never writes
+ * Plays episode 1 of [card] like a short-video feed. One player serves the settled page: a new page swaps its media
+ * source, while [enabled] turning false (detail or full player open, page leaving) or the app stopping releases it. A preview never writes
  * local history or account progress; 立即播放 hands its position to the full player.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -60,7 +60,8 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    val key = card?.id?.takeIf { enabled && started }
+    val active = enabled && started
+    val key = card?.id?.takeIf { active }
     var player by remember(key) { mutableStateOf<ExoPlayer?>(null) }
     var detail by remember(key) { mutableStateOf<DramaDetail?>(null) }
     var rendered by remember(key) { mutableStateOf(false) }
@@ -69,47 +70,66 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
     var holding by remember(key) { mutableStateOf(false) }
     var progress by remember(key) { mutableFloatStateOf(0f) }
 
-    DisposableEffect(key) {
+    // One player (and one hardware decoder) for as long as the feed is showing. Swiping only swaps its media source:
+    // building and releasing an ExoPlayer per page re-initialized the decoder each time and blocked the main thread
+    // in release() while the user was swiping.
+    var shared by remember { mutableStateOf<ExoPlayer?>(null) }
+    DisposableEffect(active) {
+        val created = if (active) {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(3_000, 15_000, 500, 1_000)
+                .setTargetBufferBytes(6 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true).build()
+            runCatching { createVideoPlayer(context, loadControl) }.getOrNull()
+        } else null
+        shared = created
+        onDispose {
+            shared = null
+            created?.release()
+        }
+    }
+
+    DisposableEffect(key, shared) {
+        val owner = shared
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var video: PreparedVideo? = null
         var pinned = false
         var handle: VideoSourceHandle? = null
-        var active: ExoPlayer? = null
-        if (key != null) scope.launch {
+        var attached = false
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() { if (attached) rendered = true }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (attached && playbackState == Player.STATE_ENDED) {
+                    owner?.setPlaybackSpeed(1f); holding = false; progress = 1f; ended = true; paused = true
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) { if (attached) { rendered = false; player = null } }
+        }
+        val previewCard = card
+        if (key != null && owner != null && previewCard != null) scope.launch {
             // The playback API intermittently rejects a fresh anonymous identity; try this page once more.
             for (attempt in 0..1) try {
                 if (attempt > 0) delay(2_000)
-                val (loaded, prepared) = model.previewFirstEpisode(card)
+                val (loaded, prepared) = model.previewFirstEpisode(previewCard)
                 video = prepared
                 if (prepared.session == null && prepared.path.isNotBlank()) { Stream.pin(prepared.path); pinned = true }
                 val source = videoSourceHandleFor(prepared)
                 handle = source
-                val loadControl = DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(3_000, 15_000, 500, 1_000)
-                    .setTargetBufferBytes(6 * 1024 * 1024)
-                    .setPrioritizeTimeOverSizeThresholds(true).build()
-                val created = createVideoPlayer(context, loadControl)
-                active = created
-                created.addListener(object : Player.Listener {
-                    override fun onRenderedFirstFrame() { if (active === created) rendered = true }
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (active === created && playbackState == Player.STATE_ENDED) {
-                            created.setPlaybackSpeed(1f); holding = false; progress = 1f; ended = true; paused = true
-                        }
-                    }
-                    override fun onPlayerError(error: PlaybackException) { if (active === created) { rendered = false; player = null } }
-                })
-                created.setMediaSource(source.mediaSource)
-                created.prepare()
-                created.playWhenReady = true
+                owner.addListener(listener)
+                attached = true
+                owner.setPlaybackSpeed(1f)
+                owner.setMediaSource(source.mediaSource)
+                owner.prepare()
+                owner.playWhenReady = true
                 detail = loaded
-                player = created
+                player = owner
                 break
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // Drop whatever this attempt allocated; if no attempt is left the poster stays and 立即播放 still works.
+                if (attached) { owner.removeListener(listener); attached = false; runCatching { owner.stop(); owner.clearMediaItems() } }
                 runCatching { handle?.cancelActiveReads() }
-                active?.release(); active = null; handle = null
+                handle = null
                 releaseSessionAsync(video?.session)
                 if (pinned) video?.let { Stream.unpin(it.path) }
                 video = null; pinned = false
@@ -117,11 +137,13 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
         }
         onDispose {
             scope.cancel()
-            val owned = active
-            active = null
-            // Wake this source's blocked reader before ExoPlayer waits for its playback thread.
+            // Wake this source's blocked reader before the player waits for its playback thread.
             runCatching { handle?.cancelActiveReads() }
-            owned?.release()
+            if (attached && owner != null) {
+                attached = false
+                owner.removeListener(listener)
+                runCatching { owner.stop(); owner.clearMediaItems(); owner.setPlaybackSpeed(1f) }
+            }
             releaseSessionAsync(video?.session)
             if (pinned) video?.let { Stream.unpin(it.path) }
         }
