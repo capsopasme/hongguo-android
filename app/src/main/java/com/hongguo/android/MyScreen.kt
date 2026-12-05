@@ -1084,6 +1084,8 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                                     )
                                 }
                             }
+                            // Keep chip widths equal when the last row is short.
+                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }

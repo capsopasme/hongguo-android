@@ -74,7 +74,7 @@ internal fun DanmakuOverlay(
             } else if (boundPlayer[0] !== active || boundLoader[0] !== loader) {
                 boundPlayer[0] = active
                 boundLoader[0] = loader
-                view.bind(loader, { active.currentPosition.coerceAtLeast(0) }, needMore = { position ->
+                view.bind(loader, { active.currentPosition.coerceAtLeast(0) }, playing = { active.isPlaying }, needMore = { position ->
                     scope.launch(Dispatchers.IO) { runCatching { loader.loadUpTo(position) } }
                 })
                 val start = active.currentPosition.coerceAtLeast(0)

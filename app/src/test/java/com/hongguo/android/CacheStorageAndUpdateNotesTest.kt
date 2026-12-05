@@ -77,7 +77,8 @@ class CacheStorageAndUpdateNotesTest {
 
     @Test
     fun playbackSpeedsIncludeTwoPointFiveAndThreeXWithCleanLabels() {
-        assertEquals(listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f), PlaybackSpeeds)
+        assertEquals(listOf(.5f, .75f, 1f, 1.1f, 1.25f, 1.5f, 2f, 2.5f, 3f), PlaybackSpeeds)
+        assertEquals("1.1×", playbackSpeedLabel(1.1f))
         assertEquals("2.5×", playbackSpeedLabel(2.5f))
         assertEquals("3×", playbackSpeedLabel(3f))
     }

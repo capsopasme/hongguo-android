@@ -5,9 +5,9 @@ name: Release APK
 # and SHA256SUMS. Run it manually (Actions → Release APK → Run workflow) to rebuild and replace an existing release,
 # for example after adding the signing secrets.
 #
-# Signing: set these repository secrets to sign every release with the same key (required for in-place updates):
-#   HONGGUO_KEYSTORE_BASE64  base64 of the .jks file
-#   HONGGUO_KEYSTORE_PASSWORD, HONGGUO_KEY_ALIAS, HONGGUO_KEY_PASSWORD
+# Signing: the repository's keystore secret (base64 of the .jks) and its password are picked up under any of the
+# common names listed in "Prepare signing key" (HONGGUO_*, KEYSTORE_*, SIGNING_*, ANDROID_*, RELEASE_*, ...).
+# The alias is read from the keystore when no alias secret exists; the key password defaults to the store password.
 # Without them the APK is signed with a one-off key generated for that run, and the release says so.
 
 on:
@@ -36,13 +36,6 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: List secret names
-        env:
-          ALL_SECRETS: ${{ toJSON(secrets) }}
-        run: |
-          # Names only, never values: shows which signing secrets this repository provides.
-          python3 -c "import json,os; print('::notice::secret names: ' + ', '.join(sorted(k for k in json.loads(os.environ['ALL_SECRETS']) if k.lower() != 'github_token')))"
-
       - name: Read version
         id: version
         run: |
@@ -66,21 +59,67 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         id: signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.HONGGUO_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.HONGGUO_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.HONGGUO_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.HONGGUO_KEY_PASSWORD }}
+          # Common naming conventions are all accepted; the first keystore found wins.
+          KS_HONGGUO: ${{ secrets.HONGGUO_KEYSTORE_BASE64 }}
+          KS_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_KEYSTORE: ${{ secrets.KEYSTORE }}
+          KS_KEYSTORE_FILE: ${{ secrets.KEYSTORE_FILE }}
+          KS_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          KS_SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
+          KS_SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KS_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KS_ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+          KS_RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KS_KEY_STORE: ${{ secrets.KEY_STORE }}
+          KS_KEY_STORE_BASE64: ${{ secrets.KEY_STORE_BASE64 }}
+          SP_HONGGUO: ${{ secrets.HONGGUO_KEYSTORE_PASSWORD }}
+          SP_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SP_KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          SP_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SP_SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SP_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SP_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          SP_SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          AL_HONGGUO: ${{ secrets.HONGGUO_KEY_ALIAS }}
+          AL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          AL_ALIAS: ${{ secrets.ALIAS }}
+          AL_SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          AL_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          AL_RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KP_HONGGUO: ${{ secrets.HONGGUO_KEY_PASSWORD }}
+          KP_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KP_SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KP_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KP_RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          first() { for v in "$@"; do if [ -n "${!v}" ]; then echo "$v"; return; fi; done; }
           KS="$RUNNER_TEMP/release.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+          KSV=$(first KS_HONGGUO KS_KEYSTORE_BASE64 KS_KEYSTORE KS_KEYSTORE_FILE KS_SIGNING_KEY KS_SIGNING_KEYSTORE \
+            KS_SIGNING_KEYSTORE_BASE64 KS_ANDROID_KEYSTORE KS_ANDROID_KEYSTORE_BASE64 KS_RELEASE_KEYSTORE \
+            KS_RELEASE_KEYSTORE_BASE64 KS_KEY_STORE KS_KEY_STORE_BASE64)
+          if [ -n "$KSV" ]; then
+            printf '%s' "${!KSV}" | tr -d ' \r\n' | base64 -d > "$KS"
+            SPV=$(first SP_HONGGUO SP_KEYSTORE_PASSWORD SP_KEY_STORE_PASSWORD SP_STORE_PASSWORD SP_SIGNING_STORE_PASSWORD \
+              SP_SIGNING_KEYSTORE_PASSWORD SP_ANDROID_KEYSTORE_PASSWORD SP_RELEASE_KEYSTORE_PASSWORD SP_SIGNING_PASSWORD)
+            [ -n "$SPV" ] || { echo "::error::keystore secret ${KSV#KS_} found but no store password secret"; exit 1; }
+            STORE_PASS="${!SPV}"
+            ALV=$(first AL_HONGGUO AL_KEY_ALIAS AL_ALIAS AL_SIGNING_KEY_ALIAS AL_ANDROID_KEY_ALIAS AL_RELEASE_KEY_ALIAS)
+            if [ -n "$ALV" ]; then ALIAS="${!ALV}"; else
+              ALIAS=$(keytool -list -keystore "$KS" -storepass "$STORE_PASS" 2>/dev/null | sed -n 's/^\([^,]*\),.*PrivateKeyEntry.*/\1/p' | head -1)
+            fi
+            [ -n "$ALIAS" ] || { echo "::error::could not determine key alias"; exit 1; }
+            KPV=$(first KP_HONGGUO KP_KEY_PASSWORD KP_SIGNING_KEY_PASSWORD KP_ANDROID_KEY_PASSWORD KP_RELEASE_KEY_PASSWORD)
+            KEY_PASS="${KPV:+${!KPV}}"; KEY_PASS="${KEY_PASS:-$STORE_PASS}"
             {
               echo "HONGGUO_KEYSTORE_FILE=$KS"
-              echo "HONGGUO_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-              echo "HONGGUO_KEY_ALIAS=$KEY_ALIAS"
-              echo "HONGGUO_KEY_PASSWORD=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+              echo "HONGGUO_KEYSTORE_PASSWORD=$STORE_PASS"
+              echo "HONGGUO_KEY_ALIAS=$ALIAS"
+              echo "HONGGUO_KEY_PASSWORD=$KEY_PASS"
             } >> "$GITHUB_ENV"
             echo "temporary=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::signing with repository secrets ${KSV#KS_} / ${SPV#SP_} / ${ALV:-alias from keystore} / ${KPV:-store password}"
           else
             PASS=$(openssl rand -hex 24)
             echo "::add-mask::$PASS"
@@ -93,7 +132,7 @@ jobs:
               echo "HONGGUO_KEY_PASSWORD=$PASS"
             } >> "$GITHUB_ENV"
             echo "temporary=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::No signing secrets: this APK uses a one-off key and cannot update in place."
+            echo "::warning::No signing secrets recognised: this APK uses a one-off key and cannot update in place."
           fi
 
       - name: Build release APK
