@@ -62,8 +62,11 @@ internal enum class EpisodeWatchState {
 /** SETTINGS (软件设置), ABOUT (关于软件) and settings sub-pages have no bottom bar and return to their origin. */
 enum class AppTab {
     HOME, CATEGORY, SEARCH, FAVORITES, MINE, HISTORY, ACCOUNT, SETTINGS, THEME_STYLE,
-    PLAYBACK_SETTINGS, ACCOUNT_SETTINGS, STORAGE_SETTINGS, ABOUT, RANK, PLAY_HISTORY, LOCAL_FAVORITES,
+    PLAYBACK_SETTINGS, ACCOUNT_SETTINGS, STORAGE_SETTINGS, ABOUT, RANK, PLAY_HISTORY, LOCAL_FAVORITES, OFFLINE_DOWNLOADS,
 }
+
+/** Pages opened from 我的 that return to where they were opened from. */
+internal val MyLibraryPages = setOf(AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES, AppTab.OFFLINE_DOWNLOADS)
 
 data class FeedState(
     val items: List<DramaCard> = emptyList(),
@@ -350,6 +353,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     /** 播放历史 is a page of where it was opened from, so back returns there; it is not the 追剧 tab. */
     fun openPlayHistory() = selectTab(AppTab.PLAY_HISTORY)
     fun closeMyLibrary() = navigate(myLibraryOrigin, rememberOrigin = false)
+    fun openOfflineDownloads() = selectTab(AppTab.OFFLINE_DOWNLOADS)
     fun closeSettings() = navigate(settingsOrigin, rememberOrigin = false)
     fun closeThemeStyle() = navigate(themeOrigin, rememberOrigin = false)
     fun closePlaybackSettings() = navigate(playbackSettingsOrigin, rememberOrigin = false)
@@ -420,7 +424,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         }
         if (rememberOrigin && tab == AppTab.STORAGE_SETTINGS && state.value.tab != AppTab.STORAGE_SETTINGS) storageSettingsOrigin = state.value.tab
         if (rememberOrigin && tab == AppTab.ABOUT && state.value.tab != AppTab.ABOUT) aboutOrigin = state.value.tab
-        if (rememberOrigin && tab in setOf(AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES) && state.value.tab !in setOf(AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES)) myLibraryOrigin = state.value.tab
+        if (rememberOrigin && tab in MyLibraryPages && state.value.tab !in MyLibraryPages) myLibraryOrigin = state.value.tab
         if (rememberOrigin && tab in setOf(AppTab.HISTORY, AppTab.FAVORITES) && state.value.tab !in setOf(AppTab.HISTORY, AppTab.FAVORITES, AppTab.ACCOUNT)) libraryOrigin = state.value.tab
         if (state.value.selectedCard != null) backToSearch()
         mutableState.update { it.copy(tab = tab) }

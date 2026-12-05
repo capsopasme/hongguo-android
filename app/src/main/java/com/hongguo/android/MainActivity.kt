@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
                         state.tab == AppTab.STORAGE_SETTINGS -> model.closeStorageSettings()
                         state.tab == AppTab.ABOUT -> model.closeAbout()
                         state.tab in setOf(AppTab.HISTORY, AppTab.FAVORITES) -> model.closeLibrary()
-                        state.tab in setOf(AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES) -> model.closeMyLibrary()
+                        state.tab in MyLibraryPages -> model.closeMyLibrary()
                         else -> model.selectTab(AppTab.HOME)
                     }
                 }
@@ -129,7 +129,7 @@ class MainActivity : ComponentActivity() {
                 else {
                     val showNav = state.selectedCard == null && state.tab !in setOf(
                         AppTab.SEARCH, AppTab.RANK, AppTab.ACCOUNT, AppTab.SETTINGS, AppTab.THEME_STYLE,
-                        AppTab.PLAYBACK_SETTINGS, AppTab.ACCOUNT_SETTINGS, AppTab.STORAGE_SETTINGS, AppTab.ABOUT, AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES,
+                        AppTab.PLAYBACK_SETTINGS, AppTab.ACCOUNT_SETTINGS, AppTab.STORAGE_SETTINGS, AppTab.ABOUT, AppTab.PLAY_HISTORY, AppTab.LOCAL_FAVORITES, AppTab.OFFLINE_DOWNLOADS,
                     )
                     // 液态玻璃 is switched off (0.9.0): its backdrop recording, blur and AGSL shader cost GPU on every redraw
                     // of every page. The classic bar is always used; the glass code stays unreachable.
@@ -263,10 +263,11 @@ class MainActivity : ComponentActivity() {
                                     onOpenAccount = { model.selectTab(AppTab.ACCOUNT) },
                                     onBack = model::closeAccountSettings)
                                 AppTab.STORAGE_SETTINGS -> StorageSettingsScreen(updateState, updateModel, model::closeStorageSettings,
-                                    onOpenOfflineSeries = model::openOfflineSeries)
+                                    onOpenDownloads = model::openOfflineDownloads)
                                 AppTab.ABOUT -> AboutSoftwareScreen(updateState, updateModel, model::closeAbout)
                                 AppTab.PLAY_HISTORY -> PlayHistoryScreen(tabState, model)
                                 AppTab.LOCAL_FAVORITES -> LocalFavoritesScreen(tabState, model)
+                                AppTab.OFFLINE_DOWNLOADS -> OfflineDownloadsScreen(model::closeMyLibrary, model::openOfflineSeries)
                             }
                             }
                         }
@@ -367,7 +368,8 @@ private fun AnimatedContentTransitionScope<String>.pageTransition(from: String, 
             key == "tab_${AppTab.ACCOUNT.name}" -> 2
         key == "tab_${AppTab.SEARCH.name}" || key == "tab_${AppTab.RANK.name}" ||
             key == "tab_${AppTab.SETTINGS.name}" || key == "tab_${AppTab.ABOUT.name}" ||
-            key == "tab_${AppTab.PLAY_HISTORY.name}" || key == "tab_${AppTab.LOCAL_FAVORITES.name}" -> 1
+            key == "tab_${AppTab.PLAY_HISTORY.name}" || key == "tab_${AppTab.LOCAL_FAVORITES.name}" ||
+            key == "tab_${AppTab.OFFLINE_DOWNLOADS.name}" -> 1
         else -> 0
     }
     val forward = depth(to) > depth(from)
