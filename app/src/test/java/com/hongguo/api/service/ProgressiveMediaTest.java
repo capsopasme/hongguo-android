@@ -262,6 +262,90 @@ public class ProgressiveMediaTest {
         assertEquals(original, session.downloadedBytes());
     }
 
+    @Test public void firstProbeSurvivesABriefDropButStillFailsWhenTheNetworkStaysDown() throws Exception {
+        byte[] media = clear(expandMdat(fixture(false), 2 * 1024 * 1024));
+        Origin origin = new Origin(media);
+        origin.failNext.set(ProgressiveMedia.FIRST_PROBE_ATTEMPTS - 1);
+        session = open(origin, false, null);
+        assertEquals(media.length, session.length());
+        session.close(); session = null;
+
+        Origin down = new Origin(media);
+        down.failNext.set(100);
+        try { open(down, false, null); fail(); } catch (IOException expected) { }
+        assertEquals(ProgressiveMedia.FIRST_PROBE_ATTEMPTS, down.requests.get());
+    }
+
+    @Test public void tlsBlipsAreRetriedButARejectedCertificateFailsAtOnce() throws Exception {
+        byte[] media = clear(expandMdat(fixture(false), 2 * 1024 * 1024));
+        Origin origin = new Origin(media);
+        session = open(origin, false, null);
+        origin.failure = new javax.net.ssl.SSLException("Read error: I/O error during system call, Connection reset by peer");
+        origin.failNext.set(2);
+        byte[] got = new byte[16];
+        assertEquals(16, session.read(1024 * 1024, got, 0, 16));
+        assertArrayEquals(Arrays.copyOfRange(media, 1024 * 1024, 1024 * 1024 + 16), got);
+
+        javax.net.ssl.SSLHandshakeException handshake = new javax.net.ssl.SSLHandshakeException("handshake");
+        handshake.initCause(new java.security.cert.CertPathValidatorException("Trust anchor for certification path not found."));
+        origin.failure = handshake;
+        origin.failNext.set(100);
+        int before = origin.requests.get();
+        try { session.read(1792 * 1024, got, 0, 16); fail(); }
+        catch (javax.net.ssl.SSLException expected) { assertTrue(ProgressiveMedia.certificateFailure(expected)); }
+        assertEquals(before + 1, origin.requests.get());
+    }
+
+    @Test public void anExpiredAddressMidEpisodeIsRefreshedOnceAndOnlyForTheSameFile() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        byte[] expected = clear(encrypted);
+        Origin stale = new Origin(encrypted), fresh = new Origin(encrypted);
+        Stream.VideoTrack track = new Stream.VideoTrack();
+        track.url = "https://media.invalid/test.mp4?signature=old"; track.encrypt = true; track.definition = "720p";
+        String key = fixtureKey();
+        session = ProgressiveMedia.openTrack(track, root, null, uri -> {
+            if (uri.getHost().equals("media.invalid")) return stale.open(uri);
+            if (uri.getHost().equals("fresh.invalid")) return fresh.open(uri);
+            throw new AssertionError("unexpected origin");
+        }, ignored -> key);
+        AtomicInteger refreshes = new AtomicInteger();
+        session.setSourceRefresher(() -> {
+            refreshes.incrementAndGet();
+            Stream.VideoTrack renewed = new Stream.VideoTrack();
+            renewed.url = "https://fresh.invalid/test.mp4?signature=new"; renewed.encrypt = true; renewed.definition = "720p";
+            return renewed;
+        });
+        stale.status = 403;
+        byte[] got = new byte[16];
+        assertEquals(16, session.read(1024 * 1024, got, 0, 16));
+        assertArrayEquals(Arrays.copyOfRange(expected, 1024 * 1024, 1024 * 1024 + 16), got);
+        assertEquals(1, refreshes.get());
+        assertTrue(fresh.requests.get() >= 1);
+
+        // Refused again within the window: no second refresh, the read fails as before.
+        fresh.status = 410;
+        try { session.read(2 * 1024 * 1024 + 16, got, 0, 16); fail(); } catch (IOException expected410) { }
+        assertEquals(1, refreshes.get());
+    }
+
+    @Test public void aRefreshForADifferentFileIsRejected() throws Exception {
+        byte[] encrypted = expandMdat(fixture(false), 3 * 1024 * 1024);
+        Origin origin = new Origin(encrypted);
+        session = open(origin, true, null);
+        ProgressiveMedia.sourceRefreshWindowMillis = 0;
+        try {
+            session.setSourceRefresher(() -> {
+                Stream.VideoTrack other = new Stream.VideoTrack();
+                other.url = "https://media.invalid/clear.mp4"; other.encrypt = false;
+                return other;
+            });
+            origin.status = 403;
+            int before = origin.requests.get();
+            try { session.read(1024 * 1024, new byte[16], 0, 16); fail(); } catch (IOException expected) { }
+            assertEquals("the unencrypted replacement is never contacted", before + 1, origin.requests.get());
+        } finally { ProgressiveMedia.sourceRefreshWindowMillis = 60_000; }
+    }
+
     @Test public void denialsAndDeferredMaintenanceNeverContactTheMirror() throws Exception {
         byte[] media = clear(expandMdat(fixture(false), 2 * 1024 * 1024));
         Origin primary = new Origin(media), backup = new Origin(media);
@@ -637,6 +721,8 @@ public class ProgressiveMediaTest {
         volatile String reprDigest, contentDigest, location, retryAfter;
         volatile long total = -1;
         final AtomicInteger failNext = new AtomicInteger();
+        /** Thrown instead of a plain reset while [failNext] counts down. */
+        volatile IOException failure;
         Origin(byte[] bytes) { this.bytes = bytes; }
         public HttpURLConnection open(URI uri) throws IOException {
             requests.incrementAndGet();
@@ -648,7 +734,10 @@ public class ProgressiveMediaTest {
                 public void disconnect() { disconnects.incrementAndGet(); disconnected = true; synchronized (this) { notifyAll(); } }
                 public int getResponseCode() throws IOException {
                     lastIfRange = getRequestProperty("If-Range");
-                    if (failNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) throw new IOException("fixture reset");
+                    if (failNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                        IOException planned = failure;
+                        throw planned != null ? planned : new IOException("fixture reset");
+                    }
                     String[] limits = getRequestProperty("Range").substring(6).split("-");
                     start = Long.parseLong(limits[0]); end = Long.parseLong(limits[1]); return status;
                 }

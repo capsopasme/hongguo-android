@@ -69,6 +69,21 @@ public class PlaybackRecoveryTest {
         for (PlaybackDevice.Identity id : used) assertSame(used.get(0), id);
     }
 
+    @Test public void aReusedIdentityIsReplacedOnlyAfterTwoDifferentEpisodesComeBackEmpty() throws Exception {
+        assertSame(track, AppSource.fetch("1", "auto"));
+        assertEquals(1, registrations.get());
+        // Every route answers empty from now on. setSinglePlaybackForTest would also drop the cached identity.
+        AppSource.setMobilePlaybackForTest(emptyReader);
+        emptyCompatibilityRoutes();
+        assertThrows(AppSource.EmptyPlaybackResponseException.class, () -> AppSource.fetch("2", "auto"));
+        assertThrows(AppSource.EmptyPlaybackResponseException.class, () -> AppSource.fetch("2", "auto"));
+        assertEquals("one episode, however often, keeps the identity", 1, registrations.get());
+        assertThrows(AppSource.EmptyPlaybackResponseException.class, () -> AppSource.fetch("3", "auto"));
+        assertEquals("still the old identity for the second empty episode", 1, registrations.get());
+        assertThrows(AppSource.EmptyPlaybackResponseException.class, () -> AppSource.fetch("4", "auto"));
+        assertEquals("the next fetch registers a fresh identity", 2, registrations.get());
+    }
+
     @Test public void persistentEmptyYieldsToCompatibilityWithoutRereadingOrRegistering() throws Exception {
         AtomicInteger singles = new AtomicInteger();
         AppSource.setSinglePlaybackForTest((vid, quality, identity, deadline) -> {

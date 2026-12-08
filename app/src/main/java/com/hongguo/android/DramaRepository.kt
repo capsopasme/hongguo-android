@@ -207,7 +207,9 @@ class DramaRepository {
                     Stream.cachedPath(episode.id, quality, duration)?.let { return@runInterruptible PreparedVideo(episode.id, it, qualityLabel = qualityLabel) }
                 }
                 try {
-                    allocated = ProgressiveMedia.open(track, listener)
+                    // A signed address that expires during a long pause is renewed in place, so playback resumes
+                    // without the episode failing and being prepared again.
+                    allocated = ProgressiveMedia.open(track, listener) { AppSource.fetch(episode.id, quality, seriesId) }
                     opening = false
                     PreparedVideo(episode.id, "", session = allocated, qualityLabel = qualityLabel)
                 } catch (cancelled: CancellationException) { throw cancelled }

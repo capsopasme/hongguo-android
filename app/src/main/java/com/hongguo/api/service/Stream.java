@@ -264,7 +264,9 @@ public final class Stream {
                 connection = (HttpURLConnection) uri.toURL().openConnection();
                 connection.setInstanceFollowRedirects(!guest);
                 connection.setConnectTimeout(15000);
-                connection.setReadTimeout(5000);
+                // A whole-episode download has no retry: a five-second stall during a cell handover used to fail it.
+                // Longer still would delay noticing a cancel, since a blocked socket read ignores interrupts.
+                connection.setReadTimeout(10000);
                 connection.setRequestProperty("User-Agent", "Mozilla/5.0");
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 status = connection.getResponseCode();

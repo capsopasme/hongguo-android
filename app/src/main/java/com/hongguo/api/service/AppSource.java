@@ -119,6 +119,18 @@ public final class AppSource {
         return fetch(vid, quality, null, budgetMs);
     }
 
+    /**
+     * Tie-break between two encodes of the same quality. H.264 by default (the JVM tests and any device without a
+     * hardware HEVC decoder); the app turns this on where HEVC is decoded in hardware: the HEVC file of the same
+     * quality is usually a third smaller, so the radio and the per-sample decryption both do less work.
+     */
+    public static volatile boolean preferHevc = false;
+
+    private static int codecOrder(Row row) {
+        if (!preferHevc || row.codecRank > 1) return row.codecRank;
+        return 1 - row.codecRank;
+    }
+
     static Stream.VideoTrack fetch(String vid, String quality, String seriesId, long budgetMs) throws Exception {
         if (vid == null || !vid.matches("\\d{1,30}")) throw new IllegalArgumentException("分集编号无效");
         PublicPlayback guest = seriesId != null && seriesId.matches("\\d{1,30}") ? publicPlayback : null;
@@ -128,6 +140,7 @@ public final class AppSource {
         PlaybackAttempts attempts = new PlaybackAttempts(guest != null, deadline, budgetMs);
         byte[] body = Json.stringify(payload(vid)).getBytes(StandardCharsets.UTF_8);
         PlaybackDevice.Identity identity = PLAYBACK_IDENTITY.get();
+        boolean reused = identity != null;
         if (identity == null) identity = PlaybackDevice.fresh();
 
         // Core 1.1.9 and iOS 0.1.36: try each model endpoint once with the same identity.
@@ -177,6 +190,7 @@ public final class AppSource {
             }
         }
         checkPlaybackCancellation();
+        if (reused) noteEmptyReplies(vid, identity, attempts);
         if (attempts.canUseGuest()) {
             if (System.nanoTime() >= deadline) throw new SocketTimeoutException("播放取流超时");
             Stream.VideoTrack track = guest.get(seriesId, vid, deadline);
@@ -192,8 +206,34 @@ public final class AppSource {
         checkPlaybackCancellation();
         if (System.nanoTime() >= deadline) throw new SocketTimeoutException("播放取流超时");
         PLAYBACK_IDENTITY.compareAndSet(null, identity);
+        synchronized (EMPTY_STREAK_GUARD) { emptyStreak = 0; lastEmptyVid = null; }
         return track;
     }
+
+    /**
+     * A reused identity answered with nothing but empty replies (no rejection, no network error, no bad model).
+     * One empty episode says little — that episode may simply be unavailable — so the identity is only dropped when
+     * it has come back empty for two different episodes in a row; the next fetch then registers a new one. A
+     * single bad episode therefore never causes a registration, while a stale identity no longer fails forever.
+     */
+    private static void noteEmptyReplies(String vid, PlaybackDevice.Identity identity, PlaybackAttempts attempts) {
+        boolean onlyEmpty = attempts.empty && !attempts.invalidModel && attempts.modelError == null
+                && attempts.hardError == null && attempts.transientError == null;
+        synchronized (EMPTY_STREAK_GUARD) {
+            if (!onlyEmpty) return;
+            if (vid.equals(lastEmptyVid)) return;
+            lastEmptyVid = vid;
+            if (++emptyStreak < EMPTY_EPISODES_BEFORE_NEW_IDENTITY) return;
+            emptyStreak = 0;
+            lastEmptyVid = null;
+        }
+        PLAYBACK_IDENTITY.compareAndSet(identity, null);
+    }
+
+    static final int EMPTY_EPISODES_BEFORE_NEW_IDENTITY = 2;
+    private static final Object EMPTY_STREAK_GUARD = new Object();
+    private static int emptyStreak;
+    private static String lastEmptyVid;
 
     private static final class PlaybackAttempts {
         final boolean hasGuest;
@@ -416,6 +456,7 @@ public final class AppSource {
     /** 隔离旧测试使用的 mobile reader，避免未注入的线路发起实网请求。传 null 恢复生产配置。 */
     static void setSinglePlaybackForTest(SinglePlayback playback) {
         PLAYBACK_IDENTITY.set(null);
+        synchronized (EMPTY_STREAK_GUARD) { emptyStreak = 0; lastEmptyVid = null; }
         for (ModelRoute route : ModelRoute.values()) {
             route.reader = playback == null ? route.defaultReader : null;
         }
@@ -427,6 +468,11 @@ public final class AppSource {
         ModelRoute.TAB_V5.reader = tab;
         ModelRoute.SINGLE_V5.reader = single;
         publicPlayback = guest;
+    }
+
+    /** Replaces only the mobile reader and keeps the cached identity, unlike {@link #setSinglePlaybackForTest}. */
+    static void setMobilePlaybackForTest(SinglePlayback reader) {
+        ModelRoute.MOBILE_V5.reader = reader;
     }
 
     static void setLegacySingleForTest(SinglePlayback reader) {
@@ -665,7 +711,7 @@ public final class AppSource {
             seed = Crypto.base64Decode(seedStr);
         }
 
-        // ---- 3. 选流（自动：清晰度优先，同清晰度 H.264 优先）----
+        // ---- 3. 选流（自动：清晰度优先，同清晰度按 preferHevc 决定 H.264 / HEVC 先后）----
         List<Row> rows = new ArrayList<>();
         if (videoItems.isEmpty()) throw new IllegalStateException("本集未返回可用片源列表");
         for (Object item : videoItems) {
@@ -684,7 +730,7 @@ public final class AppSource {
         if (auto) {
             // video_tab 常常每档只给一种编码；编码优先会把仅有 HEVC 的 1080p 让给 H.264 的低档。
             ok.sort((a, b) -> a.qualityPixels() != b.qualityPixels()
-                    ? b.qualityPixels() - a.qualityPixels() : a.codecRank - b.codecRank);
+                    ? b.qualityPixels() - a.qualityPixels() : codecOrder(a) - codecOrder(b));
         } else {
             ok.sort((a, b) -> compareManualQuality(a, b, wantPx));
         }
@@ -1334,7 +1380,7 @@ public final class AppSource {
         int bDist = bPx > 0 ? Math.abs(bPx - wantPx) : Integer.MAX_VALUE;
         if (aDist != bDist) return Integer.compare(aDist, bDist);
         if (aPx != bPx) return Integer.compare(bPx, aPx);
-        return Integer.compare(a.codecRank, b.codecRank);
+        return Integer.compare(codecOrder(a), codecOrder(b));
     }
 
     private static Row toRow(Map<String, Object> item) {

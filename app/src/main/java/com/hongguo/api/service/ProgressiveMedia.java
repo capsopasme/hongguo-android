@@ -17,6 +17,8 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URI;
+import java.security.cert.CertPathValidatorException;
+import java.security.cert.CertificateException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,6 +40,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 
 /** On-demand Range transport exposing a clear, same-offset virtual MP4 to Media3. No local server. */
 public final class ProgressiveMedia {
@@ -57,7 +60,14 @@ public final class ProgressiveMedia {
     private static final long CACHE_LIMIT = 24L * 1024 * 1024;
     /** Range reads retried after transient failures (CDN switch, short network drop). Tests shorten the backoff. */
     static final int FETCH_ATTEMPTS = 5;
+    /**
+     * The very first 16-byte probe of an episode. It used to fail on the first network hiccup with a single source,
+     * so a weak signal at the moment the user opened an episode showed an error. Three tries cost at most 1.2 s extra.
+     */
+    static final int FIRST_PROBE_ATTEMPTS = 3;
     static volatile long retryBaseMillis = 400;
+    /** A signed media URL that expired mid-episode is refreshed at most once per this window. */
+    static volatile long sourceRefreshWindowMillis = 60_000;
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
     private static final Pattern REPR_DIGEST = Pattern.compile("(sha-256|sha-512)=:([A-Za-z0-9+/]+={0,2}):");
     // Documented redirects from the model's media CDN. These receive only ordinary Range requests.
@@ -82,6 +92,11 @@ public final class ProgressiveMedia {
         HttpURLConnection open(URI uri) throws IOException;
     }
     interface ContentKeyResolver { String resolve(String spade); }
+    /**
+     * Fetches a fresh playback address for the same episode and quality when the current signed URL is refused
+     * (401/403/404/410) in the middle of a session, for example after a long pause. Runs on the loading thread.
+     */
+    public interface SourceRefresher { Stream.VideoTrack refresh() throws Exception; }
 
     public static Session open(String vid, String quality, Stream.Progress progress) throws Exception {
         if (vid == null || !vid.matches("[0-9]{1,30}")) throw new IllegalArgumentException("分集编号无效");
@@ -91,11 +106,17 @@ public final class ProgressiveMedia {
     }
 
     public static Session open(Stream.VideoTrack track, Stream.Progress progress) throws Exception {
+        return open(track, progress, null);
+    }
+
+    public static Session open(Stream.VideoTrack track, Stream.Progress progress, SourceRefresher refresher) throws Exception {
         checkOpening(progress);
         String root = Config.str("runtime.data_dir", null);
         if (root == null || root.trim().isEmpty()) throw new IOException("媒体存储尚未初始化");
-        return openTrack(track, Paths.get(root).resolve("progressive-cache"), progress,
+        Session session = openTrack(track, Paths.get(root).resolve("progressive-cache"), progress,
                 uri -> (HttpURLConnection) uri.toURL().openConnection());
+        session.refresher = refresher;
+        return session;
     }
 
     // Injectable transport is deliberately package-private; tests never need upstream content or keys.
@@ -107,16 +128,7 @@ public final class ProgressiveMedia {
                              ConnectionFactory factory, ContentKeyResolver keyResolver) throws Exception {
         if (track == null || track.url == null) throw new IOException("暂时无法获取本集播放信息");
         checkOpening(progress);
-        List<URI> sources = new ArrayList<>();
-        sources.add(checkedUri(track.url));
-        if (track.publicDurationSeconds != null) trustedMediaUri(sources.get(0), false);
-        if (!track.encrypt && !track.backupUrls.isEmpty()) {
-            trustedMediaUri(sources.get(0), false);
-            for (String url : track.backupUrls) {
-                URI mirror = trustedMediaUri(checkedUri(url), false);
-                if (!sources.contains(mirror)) sources.add(mirror);
-            }
-        }
+        List<URI> sources = sourcesOf(track);
         removeLegacyDiskCache(cacheRoot);
         Session session = new Session(sources, progress, factory);
         try {
@@ -131,8 +143,28 @@ public final class ProgressiveMedia {
         }
     }
 
+    /** The primary address and, for clear tracks only, its declared mirrors. */
+    private static List<URI> sourcesOf(Stream.VideoTrack track) throws IOException {
+        List<URI> sources = new ArrayList<>();
+        sources.add(checkedUri(track.url));
+        if (track.publicDurationSeconds != null) trustedMediaUri(sources.get(0), false);
+        if (!track.encrypt && !track.backupUrls.isEmpty()) {
+            trustedMediaUri(sources.get(0), false);
+            for (String url : track.backupUrls) {
+                URI mirror = trustedMediaUri(checkedUri(url), false);
+                if (!sources.contains(mirror)) sources.add(mirror);
+            }
+        }
+        return sources;
+    }
+
     public static final class Session implements Closeable {
-        private final List<URI> sources;
+        /** Replaced only by a source refresh, which runs under [fetchLock] like every other fetch after opening. */
+        private volatile List<URI> sources;
+        private volatile SourceRefresher refresher;
+        private Stream.VideoTrack openedTrack;
+        private ContentKeyResolver keyResolver;
+        private long lastRefreshAt = Long.MIN_VALUE;
         private int activeSource;
         private boolean switchedDuringRead;
         private Map<String, String> representation = Collections.emptyMap();
@@ -188,7 +220,12 @@ public final class ProgressiveMedia {
             return defaultReader.read(position, buffer, offset, count);
         }
 
+        /** Package-private so tests can exercise a refresh without the network. */
+        void setSourceRefresher(SourceRefresher refresher) { this.refresher = refresher; }
+
         private void initialize(Stream.VideoTrack track, Stream.Progress openingProgress, ContentKeyResolver keyResolver) throws Exception {
+            openedTrack = track;
+            this.keyResolver = keyResolver;
             emit(progress, "index", 0, -1);
             // The first request is tiny: require true 206 support before allocating media buffers.
             fetchRetrying(defaultReader, 0, 16, true);
@@ -406,15 +443,25 @@ public final class ProgressiveMedia {
                 try { return fetch(reader, from, count, first, candidate); }
                 catch (SocketTimeoutException timeout) { failure = timeout; }   // an InterruptedIOException, but not a cancel
                 catch (InterruptedIOException cancelled) { throw cancelled; }
-                catch (TerminalFailure | UnsupportedException | SSLException terminal) { throw terminal; }
+                catch (SourceExpired expired) {
+                    // Mid-episode only: on the first probe the address is seconds old, so a refusal is a real denial.
+                    if (first || !refreshSources(reader)) throw expired;
+                    candidate = activeSource;
+                    continue;
+                }
+                // A certificate the platform rejects will not change on retry; every other TLS failure (a reset
+                // during the handshake, a read error on a weak signal) is a network blip like any socket error.
+                catch (TerminalFailure | UnsupportedException | CertificateRejected terminal) { throw terminal; }
                 catch (IOException other) { failure = other; }
                 reader.check();
                 if (attempt >= FETCH_ATTEMPTS) throw failure;
+                List<URI> sources = this.sources;
                 boolean transientCdn = failure instanceof SocketTimeoutException || failure instanceof SocketException
-                        || failure instanceof EOFException || failure instanceof UnknownHostException || failure instanceof CdnUnavailable;
+                        || failure instanceof EOFException || failure instanceof UnknownHostException
+                        || failure instanceof SSLException || failure instanceof CdnUnavailable;
                 if (transientCdn && sources.size() > 1 && (first || !representation.isEmpty())) {
                     candidate = (candidate + 1) % sources.size();
-                } else if (first) throw failure;
+                } else if (first && attempt >= FIRST_PROBE_ATTEMPTS) throw failure;
                 long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delay);
                 while (System.nanoTime() < until) {
                     reader.check();
@@ -425,8 +472,47 @@ public final class ProgressiveMedia {
             }
         }
 
+        /**
+         * Replaces the sources with a freshly signed address of the same representation. Accepted only when it is
+         * provably the same file: same encryption, same content key, same quality and size; the byte length is then
+         * checked again on the next response like on any other block.
+         */
+        private boolean refreshSources(Reader reader) throws IOException {
+            SourceRefresher refresher = this.refresher;
+            Stream.VideoTrack opened = openedTrack;
+            if (refresher == null || opened == null || closed) return false;
+            long now = System.nanoTime();
+            if (lastRefreshAt != Long.MIN_VALUE
+                    && now - lastRefreshAt < TimeUnit.MILLISECONDS.toNanos(sourceRefreshWindowMillis)) return false;
+            lastRefreshAt = now;
+            Stream.VideoTrack fresh;
+            try { fresh = refresher.refresh(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw cancelled(); }
+            catch (Exception failed) { return false; }
+            reader.check();
+            if (fresh == null || fresh.url == null || fresh.encrypt != opened.encrypt) return false;
+            if (opened.definition != null && fresh.definition != null && !opened.definition.equals(fresh.definition)) return false;
+            if (opened.size > 0 && fresh.size > 0 && opened.size != fresh.size) return false;
+            if (opened.encrypt) {
+                String freshKey;
+                try { freshKey = keyResolver == null ? null : keyResolver.resolve(fresh.spadeA); }
+                catch (RuntimeException invalid) { return false; }
+                if (!Spade.isValidKey(freshKey) || key == null || !Arrays.equals(key, Crypto.unhex(freshKey))) return false;
+            }
+            List<URI> replaced;
+            try { replaced = sourcesOf(fresh); }
+            catch (IOException invalid) { return false; }
+            synchronized (landings) { landings.clear(); }
+            sources = Collections.unmodifiableList(replaced);
+            activeSource = 0;
+            // Like the original address, the new one is held to the representation digest when it sends one and to
+            // the byte length on every block otherwise.
+            return true;
+        }
+
         private byte[] fetch(Reader reader, long from, int count, boolean first, int candidate) throws IOException {
             if (count <= 0) throw unsupported();
+            List<URI> sources = this.sources;
             URI origin = sources.get(candidate);
             URI next;
             synchronized (landings) { next = landings.getOrDefault(candidate, origin); }
@@ -471,6 +557,8 @@ public final class ProgressiveMedia {
                         continue;
                     }
                     if (code == 500 || code == 502 || code == 503 || code == 504) throw new CdnUnavailable();
+                    // Signed CDN URLs expire; after a long pause the same address answers one of these.
+                    if (code == 401 || code == 403 || code == 404 || code == 410) throw new SourceExpired(code);
                     if (code >= 400) throw new TerminalFailure("媒体请求失败（HTTP " + code + "）");
                     if (code != 206) throw unsupported();
                     String contentRange = connection.getHeaderField("Content-Range");
@@ -635,8 +723,16 @@ public final class ProgressiveMedia {
             files.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (IOException ignored) { } });
         } catch (IOException ignored) { }
     }
-    private static final class TerminalFailure extends IOException {
+    private static class TerminalFailure extends IOException {
         TerminalFailure(String message) { super(message); }
+    }
+    /** The address was refused outright; mid-episode it may only have expired. Terminal unless a refresh succeeds. */
+    private static final class SourceExpired extends TerminalFailure {
+        SourceExpired(int code) { super("媒体请求失败（HTTP " + code + "）"); }
+    }
+    /** The server's certificate is not trusted (or the device clock is off). Retrying cannot help. */
+    static final class CertificateRejected extends SSLException {
+        CertificateRejected(String message) { super(message); }
     }
     private static final class CdnUnavailable extends IOException {
         CdnUnavailable() { super("媒体节点暂时不可用"); }
@@ -729,8 +825,19 @@ public final class ProgressiveMedia {
         if (failure instanceof EOFException) return new EOFException(message);
         if (failure instanceof SocketException) return new SocketException(message);
         if (failure instanceof UnknownHostException) return new UnknownHostException(message);
-        if (failure instanceof SSLException) return new SSLException(message);
+        if (failure instanceof SSLException) {
+            return certificateFailure(failure) ? new CertificateRejected("媒体连接证书校验失败，请检查设备时间") : new SSLException(message);
+        }
         return new IOException(message);
+    }
+    /** Hostname mismatch, untrusted chain, expired or not-yet-valid certificate — anywhere in the cause chain. */
+    static boolean certificateFailure(Throwable failure) {
+        Set<Throwable> seen = new HashSet<>();
+        for (Throwable t = failure; t != null && seen.add(t); t = t.getCause()) {
+            if (t instanceof SSLPeerUnverifiedException || t instanceof CertificateException
+                    || t instanceof CertPathValidatorException || t instanceof CertificateRejected) return true;
+        }
+        return false;
     }
     private static InterruptedIOException cancelled() { return new InterruptedIOException("播放读取已取消"); }
     private static UnsupportedException unsupported() { return new UnsupportedException("本集暂不支持边播边下，将使用完整准备模式"); }

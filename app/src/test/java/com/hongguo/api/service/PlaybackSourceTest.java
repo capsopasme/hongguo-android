@@ -644,6 +644,28 @@ public class PlaybackSourceTest {
         assertEquals("https://v1.qznovelvod.com/1080-avc.mp4", t.url);
     }
 
+    @Test public void hardwareHevcPreferenceOnlyBreaksTiesAtTheSameResolution() throws Exception {
+        List<Object> list = Json.arr();
+        list.add(item("h264", 1080, 1920, "https://v1.qznovelvod.com/1080-avc.mp4", VALID_SPADE));
+        list.add(item("bytevc1", 1080, 1920, "https://v1.qznovelvod.com/1080-hevc.mp4", VALID_SPADE));
+        list.add(item("h264", 720, 1280, "https://v1.qznovelvod.com/720-avc.mp4", VALID_SPADE));
+        list.add(item("bytevc1", 720, 1280, "https://v1.qznovelvod.com/720-hevc.mp4", VALID_SPADE));
+        Map<String, Object> model = Json.obj();
+        model.put("video_list", list);
+        String vid = "7600000000000000009";
+        AppSource.preferHevc = true;
+        try {
+            assertEquals("https://v1.qznovelvod.com/1080-hevc.mp4",
+                    AppSource.parseModel(vid, response(vid, model), "auto", Long.MAX_VALUE).url);
+            assertEquals("https://v1.qznovelvod.com/720-hevc.mp4",
+                    AppSource.parseModel(vid, response(vid, model), "720p", Long.MAX_VALUE).url);
+            // A higher H.264 tier still wins over a lower HEVC one.
+            list.remove(1);
+            assertEquals("https://v1.qznovelvod.com/1080-avc.mp4",
+                    AppSource.parseModel(vid, response(vid, model), "auto", Long.MAX_VALUE).url);
+        } finally { AppSource.preferHevc = false; }
+    }
+
     @Test public void inlineModelMayBeJsonStringAndHonoursRequestedQuality() throws Exception {
         List<Object> list = Json.arr();
         list.add(item("h264", 540, 960, "https://v1.qznovelvod.com/540.mp4", VALID_SPADE));
