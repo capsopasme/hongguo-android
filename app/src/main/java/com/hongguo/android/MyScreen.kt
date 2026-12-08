@@ -1132,14 +1132,14 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("播放手势设置", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "画面分为左、中、右三栏：中间一栏上下滑切换上一集/下一集，左右两栏按下方设置。竖屏时某一侧设为「关闭」，该侧上下滑仍会切集；「横向左右滑动」只对横屏生效，竖屏始终可左右滑调进度。",
+                        text = "画面按 25% : 50% : 25% 分为左、中、右三栏：中间一栏上下滑切换上一集/下一集，左右两栏按下方设置。竖屏时某一侧设为「关闭」，该侧上下滑仍会切集；「横向左右滑动」只对横屏生效，竖屏始终可左右滑调进度。",
                         color = Muted,
                         fontSize = 12.sp,
                         lineHeight = 19.sp,
                     )
                 }
                 PlaybackGestureOptionGroup(
-                    title = "左侧三分之一上下滑动",
+                    title = "左侧（25%）上下滑动",
                     currentLabel = state.playerGestures.leftVertical.label,
                     options = LandscapeVerticalGesture.entries,
                     selected = state.playerGestures.leftVertical,
@@ -1149,7 +1149,7 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                 )
                 HorizontalDivider(color = Line.copy(alpha = 0.55f))
                 PlaybackGestureOptionGroup(
-                    title = "右侧三分之一上下滑动",
+                    title = "右侧（25%）上下滑动",
                     currentLabel = state.playerGestures.rightVertical.label,
                     options = LandscapeVerticalGesture.entries,
                     selected = state.playerGestures.rightVertical,

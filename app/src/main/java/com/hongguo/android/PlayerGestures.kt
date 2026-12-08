@@ -99,30 +99,66 @@ data class PlayerGestureSettings(
     }
 }
 
-/** Active drag gesture kind once direction is locked. EPISODE: a vertical swipe in the middle third (previous/next). */
+/** Active drag gesture kind once direction is locked. EPISODE: a vertical swipe in the middle column (previous/next). */
 internal enum class LandscapeGestureKind { BRIGHTNESS, VOLUME, HORIZONTAL_SEEK, EPISODE }
 
-/** The picture is split into thirds: left (brightness by default), middle (episodes), right (volume by default). */
+/**
+ * The picture is split 25% : 50% : 25%: left (brightness by default), middle (episodes), right (volume by default).
+ * The middle half is wide enough that a thumb swiping episodes does not stray into brightness or volume.
+ */
 internal enum class GestureZone { LEFT, MIDDLE, RIGHT }
 
+/** Width of each outer column; the boundaries themselves belong to the outer columns. */
+internal const val SideGestureZoneFraction = 0.25f
+
 internal fun gestureZone(downX: Float, width: Float): GestureZone = when {
-    width <= 0f || downX < width / 3f -> GestureZone.LEFT
-    downX > width * 2f / 3f -> GestureZone.RIGHT
+    width <= 0f || downX <= width * SideGestureZoneFraction -> GestureZone.LEFT
+    downX >= width * (1f - SideGestureZoneFraction) -> GestureZone.RIGHT
     else -> GestureZone.MIDDLE
 }
 
 /**
- * Vertical travel that turns a middle-third swipe into an episode change on release: upward = next, downward =
- * previous. Shorter swipes change nothing.
+ * Vertical travel that turns a middle-column swipe into an episode change on release: upward = next, downward =
+ * previous. Either far enough ([minimumPx], or 12% of the height on a tall container), or a quick flick: at least
+ * [flingVelocityPx] per second in the same direction after [flingMinDyPx] of travel. Shorter, slower swipes change
+ * nothing.
  */
-internal fun episodeSwipeStep(totalDy: Float, containerHeight: Float, minimumPx: Float): Int {
+internal fun episodeSwipeStep(
+    totalDy: Float,
+    containerHeight: Float,
+    minimumPx: Float,
+    velocityY: Float = 0f,
+    flingVelocityPx: Float = Float.MAX_VALUE,
+    flingMinDyPx: Float = 0f,
+): Int {
     val threshold = maxOf(minimumPx, containerHeight * 0.12f)
+    val flingUp = velocityY <= -flingVelocityPx && totalDy <= -flingMinDyPx && totalDy < 0f
+    val flingDown = velocityY >= flingVelocityPx && totalDy >= flingMinDyPx && totalDy > 0f
     return when {
-        totalDy <= -threshold -> 1
-        totalDy >= threshold -> -1
+        totalDy <= -threshold || flingUp -> 1
+        totalDy >= threshold || flingDown -> -1
         else -> 0
     }
 }
+
+/** What a middle-column swipe will do if released now, shown while the finger is down. */
+internal fun episodeSwipeHint(step: Int, selected: Int, episodeCount: Int, upward: Boolean, episodeNumber: (Int) -> Int): String {
+    val target = selected + step
+    return when {
+        step == 0 -> if (upward) "继续上滑切到下一集" else "继续下滑切到上一集"
+        target < 0 -> "已是第一集"
+        target >= episodeCount -> "已是最后一集"
+        step > 0 -> "松手播放下一集 · 第 ${episodeNumber(target)} 集"
+        else -> "松手播放上一集 · 第 ${episodeNumber(target)} 集"
+    }
+}
+
+/**
+ * A touch that lands in the top or bottom edge band is the system's (notification shade, control center, home
+ * gesture): it adjusts nothing and does not turn the episode.
+ */
+internal fun inSystemEdgeBand(downY: Float, height: Float, topEdge: Float, bottomEdge: Float): Boolean =
+    height > 0f && (downY < topEdge || downY > height - bottomEdge)
 
 /** Lifecycle phases for a vertical landscape gesture (brightness or volume). */
 internal enum class LandscapeDragPhase { START, MOVE, END, CANCEL }
@@ -145,8 +181,8 @@ internal fun landscapeGestureMayStart(
     downY >= topEdge && downY <= height - bottomEdge
 
 /**
- * Decides which gesture owns a drag past touch slop, based on dominant axis and starting third: a vertical drag in the
- * left or right third follows its setting, in the middle third it changes episodes. Returns null when the configured
+ * Decides which gesture owns a drag past touch slop, based on dominant axis and starting column: a vertical drag in the
+ * left or right column follows its setting, in the middle column it changes episodes. Returns null when the configured
  * action for that direction/side is NONE.
  */
 internal fun resolveLandscapeGestureKind(
