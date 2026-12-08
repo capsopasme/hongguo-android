@@ -129,13 +129,15 @@ class PlayerGesturesTest {
         }
     }
 
-    @Test fun pictureSplitsIntoThirds() {
-        assertEquals(GestureZone.LEFT, gestureZone(100f, 900f))
-        assertEquals(GestureZone.LEFT, gestureZone(299f, 900f))
-        assertEquals(GestureZone.MIDDLE, gestureZone(300f, 900f))
-        assertEquals(GestureZone.MIDDLE, gestureZone(600f, 900f))
-        assertEquals(GestureZone.RIGHT, gestureZone(601f, 900f))
+    @Test fun pictureSplitsAQuarterAHalfAndAQuarter() {
+        assertEquals(GestureZone.LEFT, gestureZone(100f, 1000f))
+        assertEquals(GestureZone.LEFT, gestureZone(250f, 1000f))
+        assertEquals(GestureZone.MIDDLE, gestureZone(251f, 1000f))
+        assertEquals(GestureZone.MIDDLE, gestureZone(500f, 1000f))
+        assertEquals(GestureZone.MIDDLE, gestureZone(749f, 1000f))
+        assertEquals(GestureZone.RIGHT, gestureZone(750f, 1000f))
         assertEquals(GestureZone.LEFT, gestureZone(10f, 0f))
+        assertEquals(.25f, SideGestureZoneFraction)
     }
 
     @Test fun middleThirdVerticalSwipeChangesEpisodes() {
@@ -145,9 +147,11 @@ class PlayerGesturesTest {
             resolveLandscapeGestureKind(500f, 1000f, 0f, 60f, defaults.copy(leftVertical = LandscapeVerticalGesture.NONE)))
         // Sideways from the middle still seeks.
         assertEquals(LandscapeGestureKind.HORIZONTAL_SEEK, resolveLandscapeGestureKind(500f, 1000f, 80f, 10f, defaults))
-        // Outer thirds keep brightness and volume.
-        assertEquals(LandscapeGestureKind.BRIGHTNESS, resolveLandscapeGestureKind(300f, 1000f, 0f, -60f, defaults))
-        assertEquals(LandscapeGestureKind.VOLUME, resolveLandscapeGestureKind(700f, 1000f, 0f, -60f, defaults))
+        // Outer quarters keep brightness and volume; 30% from the edge is already the middle column.
+        assertEquals(LandscapeGestureKind.BRIGHTNESS, resolveLandscapeGestureKind(240f, 1000f, 0f, -60f, defaults))
+        assertEquals(LandscapeGestureKind.VOLUME, resolveLandscapeGestureKind(760f, 1000f, 0f, -60f, defaults))
+        assertEquals(LandscapeGestureKind.EPISODE, resolveLandscapeGestureKind(300f, 1000f, 0f, -60f, defaults))
+        assertEquals(LandscapeGestureKind.EPISODE, resolveLandscapeGestureKind(700f, 1000f, 0f, -60f, defaults))
     }
 
     @Test fun episodeSwipeNeedsAClearDistance() {
@@ -159,5 +163,33 @@ class PlayerGesturesTest {
         // A tall container scales the threshold: 12% of 1000 px is 120 px.
         assertEquals(0, episodeSwipeStep(-100f, 1000f, 80f))
         assertEquals(1, episodeSwipeStep(-120f, 1000f, 80f))
+    }
+
+    @Test fun aQuickFlickChangesEpisodesBeforeTheDistanceIsReached() {
+        // 1000 px tall: 120 px by distance; a flick of 1800 px/s counts after 72 px in the same direction.
+        assertEquals(1, episodeSwipeStep(-80f, 1000f, 144f, velocityY = -2000f, flingVelocityPx = 1800f, flingMinDyPx = 72f))
+        assertEquals(-1, episodeSwipeStep(80f, 1000f, 144f, velocityY = 2000f, flingVelocityPx = 1800f, flingMinDyPx = 72f))
+        // Too slow, too short, or flicked back against the travel: nothing.
+        assertEquals(0, episodeSwipeStep(-80f, 1000f, 144f, velocityY = -1000f, flingVelocityPx = 1800f, flingMinDyPx = 72f))
+        assertEquals(0, episodeSwipeStep(-40f, 1000f, 144f, velocityY = -3000f, flingVelocityPx = 1800f, flingMinDyPx = 72f))
+        assertEquals(0, episodeSwipeStep(-80f, 1000f, 144f, velocityY = 3000f, flingVelocityPx = 1800f, flingMinDyPx = 72f))
+    }
+
+    @Test fun swipeHintSaysWhatReleasingWouldDo() {
+        val number: (Int) -> Int = { it + 1 }
+        assertEquals("松手播放下一集 · 第 5 集", episodeSwipeHint(1, 3, 10, upward = true, episodeNumber = number))
+        assertEquals("松手播放上一集 · 第 3 集", episodeSwipeHint(-1, 3, 10, upward = false, episodeNumber = number))
+        assertEquals("继续上滑切到下一集", episodeSwipeHint(0, 3, 10, upward = true, episodeNumber = number))
+        assertEquals("继续下滑切到上一集", episodeSwipeHint(0, 3, 10, upward = false, episodeNumber = number))
+        assertEquals("已是最后一集", episodeSwipeHint(1, 9, 10, upward = true, episodeNumber = number))
+        assertEquals("已是第一集", episodeSwipeHint(-1, 0, 10, upward = false, episodeNumber = number))
+    }
+
+    @Test fun edgeBandsBelongToTheSystem() {
+        assertTrue(inSystemEdgeBand(30f, 2400f, 150f, 120f))
+        assertTrue(inSystemEdgeBand(2300f, 2400f, 150f, 120f))
+        assertFalse(inSystemEdgeBand(1200f, 2400f, 150f, 120f))
+        assertFalse(inSystemEdgeBand(150f, 2400f, 150f, 120f))
+        assertFalse(inSystemEdgeBand(30f, 0f, 150f, 120f))
     }
 }

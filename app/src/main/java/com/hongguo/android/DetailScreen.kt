@@ -192,8 +192,13 @@ private fun CinemaDetailContent(
                                     }
                             }
                             if (coverUrl.isNotBlank()) {
+                                val context = LocalContext.current
                                 AsyncImage(
-                                    model = ImageRequest.Builder(LocalContext.current).data(coverUrl).crossfade(true).build(),
+                                    // A blurred ambient backdrop shows no detail: a 120×160 decode looks the same and
+                                    // keeps a full-screen bitmap out of memory (and, before Android 12, is the blur).
+                                    model = remember(coverUrl) {
+                                        ImageRequest.Builder(context).data(coverUrl).size(120, 160).crossfade(true).build()
+                                    },
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = blurModifier,

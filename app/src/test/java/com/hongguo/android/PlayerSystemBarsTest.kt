@@ -20,6 +20,15 @@ class PlayerSystemBarsTest {
         assertEquals(null, pinchCleanScreen(.9f))
     }
 
+    @Test fun palmAtTheSideEdgeIsNotAPinchFinger() {
+        assertFalse(countsForPinch(5f, 1080f, 24f))
+        assertFalse(countsForPinch(1070f, 1080f, 24f))
+        assertTrue(countsForPinch(24f, 1080f, 24f))
+        assertTrue(countsForPinch(540f, 1080f, 24f))
+        assertTrue(countsForPinch(5f, 0f, 24f))
+        assertEquals(48f, MinPinchSpanDp)
+    }
+
     @Test fun sidewaysDragMovesThroughTheEpisodeAndStaysInside() {
         // A short episode: the full width spans all of it.
         assertEquals(90_000L, dragSeekTarget(30_000, 120_000, .5f))

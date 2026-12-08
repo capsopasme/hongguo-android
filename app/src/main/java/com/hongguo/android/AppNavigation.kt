@@ -90,9 +90,13 @@ internal fun AppNavigation(selected: AppTab, onSelect: (AppTab) -> Unit, modifie
             HorizontalDivider(thickness = .5.dp, color = NavDivider)
             Row(Modifier.fillMaxWidth().selectableGroup().pointerInput(tabs.size) {
                 fun indexAt(x: Float) = (x / (size.width / tabs.size.toFloat())).toInt().coerceIn(0, tabs.lastIndex)
+                // With HyperOS's gesture handle hidden the bar reaches the screen's edge, where a sideways swipe
+                // switches apps: a drag starting in the bottom few dp is the system's, not a tab change.
+                val systemEdge = 12.dp.toPx()
                 detectHorizontalDragGestures(
-                    onDragStart = { start -> dragIndex = indexAt(start.x) },
+                    onDragStart = { start -> dragIndex = if (start.y > size.height - systemEdge) null else indexAt(start.x) },
                     onHorizontalDrag = { change, _ ->
+                        if (dragIndex == null) return@detectHorizontalDragGestures
                         change.consume()
                         val now = indexAt(change.position.x)
                         if (now != dragIndex) { dragIndex = now; haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }

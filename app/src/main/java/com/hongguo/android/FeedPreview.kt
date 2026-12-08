@@ -34,7 +34,11 @@ internal class FeedPreviewUi(
     val paused: Boolean,
     val ended: Boolean,
     val holding: Boolean,
-    val progress: Float,
+    /**
+     * Episode 1's progress, read where it is drawn: reading it while building this object would recompose the whole
+     * home feed on every tick.
+     */
+    val progress: () -> Float,
     val toggle: () -> Unit,
     /** Long-press anywhere on the picture: 2× while held; ignored while paused or ended. */
     val hold: (Boolean) -> Unit,
@@ -167,7 +171,7 @@ internal fun rememberFeedPreview(card: DramaCard?, enabled: Boolean, model: Hong
     }
     return FeedPreviewUi(
         cardId = key, player = current, detail = detail, rendered = rendered, paused = paused, ended = ended, holding = holding,
-        progress = progress,
+        progress = { progress },
         toggle = {
             if (holding) { current?.setPlaybackSpeed(1f); holding = false }
             if (current != null && !ended) {

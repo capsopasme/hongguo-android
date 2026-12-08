@@ -26,9 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import com.hongguo.account.AccountViewModel
 import com.hongguo.android.*
@@ -143,16 +140,7 @@ private fun EpisodeChooser(detail: DramaDetail, selected: Int, dismiss: () -> Un
 private fun WatchPlayer(state: HongguoUiState, model: HongguoViewModel, account: AccountViewModel) {
     val detail = state.detail ?: return
     val episode = detail.episodes.getOrNull(state.episodePosition) ?: return
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, model) {
-        val listener = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) model.onPlayerForeground(true)
-            if (event == Lifecycle.Event.ON_STOP) model.onPlayerForeground(false)
-        }
-        lifecycle.addObserver(listener)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.onPlayerForeground(true)
-        onDispose { lifecycle.removeObserver(listener); model.onPlayerForeground(false) }
-    }
+    // Foreground state follows the player (rememberVideoPlayback); TV never plays in the background.
     val playback = rememberVideoPlayback(
         video = state.video,
         initialPositionMs = state.resumePositionMs,
