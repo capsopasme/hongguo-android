@@ -392,7 +392,7 @@ private fun FeedPlayButton(card: DramaCard, page: Int, preview: FeedPreviewUi?, 
     val scale by animateFloatAsState(if (next != null) 1.02f else 1f, spring(dampingRatio = .6f), label = "immersive_play_scale")
     val targetProgress = when {
         next != null -> 1f
-        preview?.player != null -> preview.progress.coerceIn(0f, 1f)
+        preview?.player != null -> preview.progress().coerceIn(0f, 1f)
         else -> 0f
     }
     // No tween: progress ticks every 500 ms, and a tween restarted on each tick never settles, so the home page would

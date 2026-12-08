@@ -452,11 +452,20 @@ internal class DanmakuView(
      * froze the comments for a poll interval (visible stutter).
      */
     private val frame = object : Runnable {
+        private var lastStepAt = 0L
         override fun run() {
             if (!running) return
+            // At most about 60 steps a second: on a 120 Hz panel every other Vsync is skipped, halving the work and
+            // the redraws of this layer while the comments still move by the player's own position.
+            val now = SystemClock.uptimeMillis()
+            if (playingProvider() && active.isNotEmpty() && now - lastStepAt < MIN_STEP_INTERVAL_MS) {
+                postOnAnimation(this)
+                return
+            }
+            lastStepAt = now
             step()
             when {
-                // Comments on screen: follow every frame so they scroll smoothly.
+                // Comments on screen: follow the frames so they scroll smoothly.
                 playingProvider() && active.isNotEmpty() -> postOnAnimation(this)
                 // Playing with an empty screen: a new comment takes its place by its own timestamp, so checking every
                 // 50 ms looks the same while the main thread stays asleep between frames.
@@ -678,6 +687,11 @@ internal class DanmakuView(
         private const val IDLE_POLL_MS = 200L
         /** Re-check interval while playing with no comment on screen. */
         private const val EMPTY_POLL_MS = 50L
+        /**
+         * Shortest gap between two steps while comments scroll: every Vsync at 60 or 90 Hz, every other one at 120 Hz
+         * (about 60 per second).
+         */
+        private const val MIN_STEP_INTERVAL_MS = 10L
         /** 行距相对字高的倍数；行数用带高除以它之后四舍五入。 */
         /** 行数四舍五入的偏置：0.05 行约等于「边界情况多给一行」。 */
         private const val TRACK_ROUND_BIAS = 0.05f
