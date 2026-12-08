@@ -1327,6 +1327,7 @@ private fun LockedPlayerOverlay(timeout: Long, onUnlock: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlayerLockButton(locked: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val label = if (locked) "解锁" else "锁屏"
