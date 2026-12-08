@@ -143,7 +143,10 @@ data class HongguoUiState(
     val detailReturnsToPlayer: Boolean = false,
     val autoPlayNext: Boolean = true,
     val preloadNext: Boolean = true,
-    val autoPictureInPicture: Boolean = false,
+    /** 后台播放: keep playing (and move on to the next episode) with the app out of sight. */
+    val backgroundPlay: Boolean = true,
+    /** Same-quality HEVC before H.264 (smaller files); defaults to on where HEVC is decoded in hardware. */
+    val preferHevc: Boolean = false,
     val playbackSpeed: Float = 1f,
     val playbackQuality: String = "",
     val resumePlayWhenReady: Boolean = true,
@@ -176,7 +179,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     private val preferences = application.getSharedPreferences(ThemePreferences.FILE, 0)
     private val mutableState = MutableStateFlow(HongguoUiState(query = preferences.getString("last_query", "").orEmpty(),
         autoPlayNext = preferences.getBoolean("auto_play_next", true), preloadNext = preferences.getBoolean("preload_next", true),
-        autoPictureInPicture = preferences.getBoolean("auto_picture_in_picture", false),
+        backgroundPlay = preferences.getBoolean("background_play_enabled", true),
+        preferHevc = preferences.getBoolean("prefer_hevc", false),
         playbackQuality = preferences.getString("playback_quality", "").orEmpty().takeIf { it in PlaybackQualities } ?: "",
         playbackSpeed = runCatching { preferences.getFloat("playback_speed", 1f) }.getOrDefault(1f)
             .takeIf { it in PlaybackSpeeds } ?: 1f,
@@ -217,6 +221,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         themeOnboardingPending = !preferences.getBoolean(ThemePreferences.ONBOARDING_DONE, false) ||
             preferences.getInt(ThemePreferences.ONBOARDING_VERSION, 1) < ThemePreferences.CURRENT_ONBOARDING_VERSION))
     val state = mutableState.asStateFlow()
+    /** The episode player; it outlives the player page so playback can continue in the background. */
+    internal val playbackEngine = PlaybackEngine(application, this, viewModelScope)
+    /** The app is out of sight and the episode keeps playing. */
+    private var backgroundPlaying = false
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var mediaJob: Job? = null
@@ -370,6 +378,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
     fun onAccountSession(signedIn: Boolean) {
         if (!signedIn) librarySourceChosen = false
         if (!librarySourceChosen) mutableState.update { it.copy(libraryCloud = signedIn) }
+    }
+
+    init {
+        initPreferHevc()
     }
 
     init {
@@ -663,9 +675,33 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         mutableState.update { it.copy(preloadNext = enabled) }
         if (enabled) { prefetchAttemptedFor = -1; prefetchNext() } else discardPrefetch()
     }
-    fun setAutoPictureInPicture(enabled: Boolean) {
-        preferences.edit { putBoolean("auto_picture_in_picture", enabled) }
-        mutableState.update { it.copy(autoPictureInPicture = enabled) }
+    fun setBackgroundPlay(enabled: Boolean) {
+        preferences.edit { putBoolean("background_play_enabled", enabled) }
+        mutableState.update { it.copy(backgroundPlay = enabled) }
+    }
+
+    fun setPreferHevc(enabled: Boolean) {
+        preferences.edit { putBoolean("prefer_hevc", enabled) }
+        com.hongguo.api.service.AppSource.preferHevc = enabled
+        mutableState.update { it.copy(preferHevc = enabled) }
+    }
+
+    fun setSleepTimer(minutes: Int) = playbackEngine.setSleepTimer(minutes)
+
+    /** Without a stored choice, HEVC comes first where a hardware decoder plays it; found off the main thread. */
+    private fun initPreferHevc() {
+        if (preferences.contains("prefer_hevc")) {
+            com.hongguo.api.service.AppSource.preferHevc = state.value.preferHevc
+            return
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val hardware = hasHardwareHevcDecoder()
+            launch(Dispatchers.Main) {
+                if (preferences.contains("prefer_hevc")) return@launch
+                com.hongguo.api.service.AppSource.preferHevc = hardware
+                mutableState.update { it.copy(preferHevc = hardware) }
+            }
+        }
     }
 
     fun setThemeStyle(style: AppThemeStyle) {
@@ -999,7 +1035,8 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
                 queuedNextVideo = null, preparationStage = "正在获取片源", preparationDone = 0, preparationTotal = 0,
                 playbackError = null, playbackStatus = if (readyVideo == null) "" else "正在载入播放器",
                 firstFrameRendered = false, resumePositionMs = savedPosition, resumePlayWhenReady = playWhenReady, playerOpen = true,
-                detailReturnsToPlayer = false, lastTransitionAutomatic = automatic,
+                // A change made while the app is out of sight (notification, autoplay) must not slide on return.
+                detailReturnsToPlayer = false, lastTransitionAutomatic = automatic || backgroundPlaying,
                 episodeTransitionToken = it.episodeTransitionToken + 1)
         }
         releaseVideo(staleQueued)
@@ -1113,7 +1150,17 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         releaseVideo(previous)
     }
 
-    fun onPlayerForeground(active: Boolean) {
+    /**
+     * The player page came into view or went out of it. [continuesInBackground]: the episode keeps playing with the
+     * app out of sight, so preparation, prefetch and the queued next episode carry on as if it were visible.
+     */
+    fun onPlayerForeground(active: Boolean, continuesInBackground: Boolean = false) {
+        if (!active && continuesInBackground) {
+            backgroundPlaying = true
+            state.value.video?.let { accounts.flushProgress(accountPlaybacks[it.requestId]?.owner) }
+            return
+        }
+        backgroundPlaying = false
         if (active && !playerForeground) prefetchAttemptedFor = -1
         playerForeground = active
         if (!active) {
@@ -1255,6 +1302,10 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         if (current.episodePosition < (current.detail?.episodes?.lastIndex ?: -1)) playEpisode(current.episodePosition + 1)
     }
 
+    fun hasNextEpisode(): Boolean = state.value.episodePosition < (state.value.detail?.episodes?.lastIndex ?: -1)
+
+    fun hasPreviousEpisode(): Boolean = state.value.episodePosition > 0
+
     fun previousEpisode() {
         if (state.value.episodePosition > 0) playEpisode(state.value.episodePosition - 1)
     }
@@ -1375,6 +1426,7 @@ class HongguoViewModel(application: Application) : AndroidViewModel(application)
         detail.episodes.size, detail.summary)
 
     override fun onCleared() {
+        playbackEngine.release()
         cancelSearch()
         cancelDetailAndMedia()
         homeJob?.cancel()

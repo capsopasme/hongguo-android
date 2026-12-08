@@ -935,11 +935,22 @@ internal fun PlaybackSettingsScreen(state: HongguoUiState, model: HongguoViewMod
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 SettingSwitch(
-                    title = "返回桌面时自动进入画中画",
-                    subtitle = "播放时按主页键或用手势返回桌面，可在小窗中继续观看",
-                    checked = state.autoPictureInPicture,
-                    tag = "settings_auto_pip",
-                    onChange = model::setAutoPictureInPicture,
+                    title = "后台播放",
+                    subtitle = "回到桌面或锁屏后继续播放声音并自动连播，可在通知栏控制",
+                    checked = state.backgroundPlay,
+                    tag = "settings_background_play",
+                    onChange = model::setBackgroundPlay,
+                )
+                HorizontalDivider(
+                    color = Line.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                SettingSwitch(
+                    title = "优先 HEVC（H.265）",
+                    subtitle = "同清晰度下优先更小的 H.265 片源，省流量；本机硬解 H.265 时默认开启",
+                    checked = state.preferHevc,
+                    tag = "settings_prefer_hevc",
+                    onChange = model::setPreferHevc,
                 )
             }
         }

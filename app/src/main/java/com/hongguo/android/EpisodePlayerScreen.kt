@@ -138,8 +138,8 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
     // the edge shows them for a moment. The top bar shows the clock and battery in their place.
     val fullScreen = playerHidesSystemBars(LocalConfiguration.current.orientation)
     val currentFullScreen by rememberUpdatedState(fullScreen)
-    // [active] is false while the closing player fades out: the bars and foreground state are handed back at once,
-    // and taken again if the player is reopened before the fade ends.
+    // [active] is false while the closing player fades out: the bars (and, with the player, the foreground state) are
+    // handed back at once, and taken again if the player is reopened before the fade ends.
     DisposableEffect(lifecycle, model, activity, view, active) {
         if (!active) return@DisposableEffect onDispose { }
         val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
@@ -148,19 +148,13 @@ internal fun EpisodePlayerScreen(state: HongguoUiState, model: HongguoViewModel,
         val barBehavior = controller?.systemBarsBehavior
         (activity as? ComponentActivity)?.applyPlayerBarStyle()
         controller?.let { applyPlayerSystemBars(it, currentFullScreen) }
+        // Foreground and background playback are handled with the player itself, in rememberVideoPlayback.
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> model.onPlayerForeground(true)
-                Lifecycle.Event.ON_RESUME -> controller?.let { applyPlayerSystemBars(it, currentFullScreen) }
-                Lifecycle.Event.ON_STOP -> model.onPlayerForeground(false)
-                else -> Unit
-            }
+            if (event == Lifecycle.Event.ON_RESUME) controller?.let { applyPlayerSystemBars(it, currentFullScreen) }
         }
         lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.onPlayerForeground(true)
         onDispose {
             lifecycle.removeObserver(observer)
-            model.onPlayerForeground(false)
             controller?.let {
                 it.show(WindowInsetsCompat.Type.systemBars())
                 if (lightStatus != null) it.isAppearanceLightStatusBars = lightStatus
@@ -230,6 +224,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     var showEpisodes by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showSpeed by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showQuality by rememberSaveable(detail.id) { mutableStateOf(false) }
+    var showSleepTimer by rememberSaveable(detail.id) { mutableStateOf(false) }
     // Full screen: the drama's details beside the title instead of leaving the player for its page.
     var showInfo by rememberSaveable(detail.id) { mutableStateOf(false) }
     var showDanmaku by rememberSaveable(detail.id) { mutableStateOf(false) }
@@ -252,12 +247,11 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     if (gestureHud != null) renderedGestureHud = gestureHud
 
     // Model-driven manual changes (sheet selection and next button) slide like a swipe.
-    // Automatic sequential连播 and small-window (小窗) playback jump silently without sliding through
+    // Automatic sequential连播 and changes made during background playback jump silently without sliding through
     // an episode placeholder, keeping the shared video surface intact across episodes.
-    val pipActivity = LocalActivity.current as? ComponentActivity
     LaunchedEffect(selected, detail.id, state.episodeTransitionToken) {
         if (pager.currentPage != selected || pager.settledPage != selected) {
-            val instant = pipActivity?.isInPictureInPictureMode == true || state.lastTransitionAutomatic
+            val instant = state.lastTransitionAutomatic
             scrollSyncing = selected
             if (!instant) animatingSync = selected
             // animateScrollToPage itself jumps close first when the target is several pages away.
@@ -288,7 +282,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val selectedPageSettled = animatingSync == null && (state.lastTransitionAutomatic || pager.settledPage == selected)
     val activeVideo = state.video?.takeIf { selectedPageSettled && it.episodeId == selectedEpisodeId }
     // A temporary drag disables the owner without discarding this request's pause/resume intent.
-    val sheetOpen = showEpisodes || showSpeed || showQuality || showInfo || showDanmaku
+    val sheetOpen = showEpisodes || showSpeed || showQuality || showInfo || showDanmaku || showSleepTimer
     val temporaryDoubleSpeed = doubleSpeedHeld && activeVideo != null && !sheetOpen
     val holdSpeed = maxOf(2f, state.playbackSpeed)
     val playback = rememberVideoPlayback(
@@ -300,6 +294,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         playbackSpeed = if (temporaryDoubleSpeed) holdSpeed else state.playbackSpeed,
         queuedNextVideo = if (activeVideo != null) state.queuedNextVideo else null,
         autoPlayNext = state.autoPlayNext,
+        backgroundPlayback = state.backgroundPlay,
     )
     val loadingAllowed = rememberEpisodeLoadingAllowed(
         episodeId = selectedEpisodeId,
@@ -355,12 +350,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var lockRequested by rememberSaveable(detail.id, landscape) { mutableStateOf(false) }
     val touchLocked = landscape && lockRequested
-    val pip = rememberPlayerPictureInPicture(
-        autoEnterEnabled = state.autoPictureInPicture && active && activeVideo != null && !sheetOpen,
-        playing = playback.isPlaying, videoWidth = playback.videoWidth, videoHeight = playback.videoHeight,
-        onTogglePlay = togglePlayback)
-    // The small window shows only the picture.
-    val inPip = pip.active
     // The player fills the whole window (edge-to-edge), so its size is the area a filled picture must cover.
     var pagerWidthPx by remember { mutableIntStateOf(0) }
     var pagerHeightPx by remember { mutableIntStateOf(0) }
@@ -373,7 +362,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     }
     val scaleChoiceOffered = fillAvailable(pagerWidthPx.toFloat(), pagerHeightPx.toFloat(), lastVideoSize[0], lastVideoSize[1])
     val pictureFilled = pictureFills(state.videoScaleMode, pagerWidthPx.toFloat(), pagerHeightPx.toFloat(),
-        lastVideoSize[0], lastVideoSize[1], inPip)
+        lastVideoSize[0], lastVideoSize[1])
     var scaleBadgeText by remember { mutableStateOf("") }
     var scaleBadgeVisible by remember { mutableStateOf(false) }
     var scaleBadgeToken by remember { mutableIntStateOf(0) }
@@ -415,9 +404,9 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     }
     val knownWidth = playback.videoWidth
     val knownHeight = playback.videoHeight
-    LaunchedEffect(activeVideo?.requestId, knownWidth, knownHeight, active, inPip, sheetOpen) {
+    LaunchedEffect(activeVideo?.requestId, knownWidth, knownHeight, active, sheetOpen) {
         val host = activity ?: return@LaunchedEffect
-        if (!active || inPip || sheetOpen || activeVideo == null || knownWidth <= 0 || knownHeight <= 0) return@LaunchedEffect
+        if (!active || sheetOpen || activeVideo == null || knownWidth <= 0 || knownHeight <= 0) return@LaunchedEffect
         val wide = isLandscapeVideo(knownWidth, knownHeight)
         val inLandscape = host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         if (wide && !inLandscape && !autoLandscape && !autoLandscapeDeclined) {
@@ -432,7 +421,9 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     val controlsTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         FullScreenControlsMillis, containsIcons = true, containsText = true, containsControls = true,
     ) ?: FullScreenControlsMillis
-    val chromeHidden = cleanScreen || temporaryDoubleSpeed || inPip || touchLocked
+    val chromeHidden = cleanScreen || temporaryDoubleSpeed || touchLocked
+    // The seek bar and time are only read while the controls show; otherwise the engine polls once a second.
+    SideEffect { model.playbackEngine.setProgressVisible(active && !chromeHidden) }
     BackHandler(enabled = cleanScreen) { cleanScreen = false }
     val onPlayerBack: () -> Unit = {
         if (landscape && backReturnsToPortrait(activity?.requestedOrientation)) {
@@ -448,8 +439,8 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         verticalGestureActive = false
         gestureHud = null
     }
-    LaunchedEffect(touchLocked, sheetOpen, inPip) {
-        if (touchLocked || sheetOpen || inPip) {
+    LaunchedEffect(touchLocked, sheetOpen) {
+        if (touchLocked || sheetOpen) {
             verticalGestureActive = false
             gestureHud = null
         }
@@ -538,7 +529,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
     // previous/next episode in full screen (portrait leaves the middle to the pager, which slides with the finger).
     val episodeSwipeMinPx = with(gestureDensity) { 80.dp.toPx() }
     val landscapeVerticalDrag: (LandscapeGestureKind, LandscapeDragPhase, Float) -> Boolean = vertical@{ kind, phase, totalDy ->
-        if (touchLocked || sheetOpen || inPip) return@vertical false
+        if (touchLocked || sheetOpen) return@vertical false
         if (kind == LandscapeGestureKind.EPISODE) {
             return@vertical when (phase) {
                 LandscapeDragPhase.START -> !seeking && !doubleSpeedHeld && activeVideo != null
@@ -593,6 +584,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         }
     }
     var speedAnchor by remember { mutableStateOf<Rect?>(null) }
+    var sleepAnchor by remember { mutableStateOf<Rect?>(null) }
     var qualityAnchor by remember { mutableStateOf<Rect?>(null) }
     var pendingQualityNotice by remember(detail.id) { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(activeVideo?.requestId) {
@@ -638,7 +630,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             pagerWidthPx = it.size.width
             pagerHeightPx = it.size.height
         }
-        .playerPinch(active && !sheetOpen && !inPip && !touchLocked) { pinchAction.value(it) }) {
+        .playerPinch(active && !sheetOpen && !touchLocked) { pinchAction.value(it) }) {
         // One persistent surface across the drama; moves with the active page during manual drags and stays
         // completely untouched during automatic sequential连播.
         if (playback.player != null) {
@@ -654,14 +646,14 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
         VerticalPager(state = pager, modifier = Modifier.fillMaxSize().testTag("episode_pager"),
             key = { detail.episodes[it].id }, beyondViewportPageCount = 1,
             userScrollEnabled = active && scrollSyncing == null && !sheetOpen && !seeking &&
-                !landscape && !inPip) { page ->
+                !landscape) { page ->
             val isVideoPage = page == videoPage
             Box(Modifier.fillMaxSize().then(if (isVideoPage) Modifier else Modifier.background(Color.Black))
                 .testTag("episode_page_$page"), Alignment.Center) {
                 if (isVideoPage && activeVideo != null && playback.player != null) {
                     // 弹幕在画面之上、透明交互层之下：开关和设置都不影响单击、双击与横滑手势。
                     // 位置只跟顶栏和状态栏有关，竖屏从标题下方开始，横屏贴顶部，底部信息区不受影响。
-                    if (state.danmaku.enabled && !inPip) {
+                    if (state.danmaku.enabled) {
                         // 弹幕带按页面高度取占比，从顶栏下方开始铺：竖屏放横向视频时上方是黑边，
                         // 弹幕就落在这块空区里，不会被框进画面里一条窄带；横屏无顶栏，直接贴顶。
                         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -693,7 +685,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                     // A tap toggles controls and a double tap toggles playback. Swipe sideways to seek
                     // when enabled. Once a long press starts, moving keeps the temporary speed until release.
                     if (!touchLocked) PlayerInteractionLayer(modifier = Modifier.fillMaxSize().testTag("player_toggle"),
-                        enabled = !sheetOpen && !inPip, onTap = { cleanScreen = !cleanScreen },
+                        enabled = !sheetOpen, onTap = { cleanScreen = !cleanScreen },
                         onDoubleTap = { togglePlayback() },
                         onHoldSpeedChange = { holding ->
                             // Holding a paused video must not resume it or change the saved speed.
@@ -709,9 +701,6 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                         pagerOwnsMiddle = !landscape)
                 }
                 when {
-                    // The small window shows only the picture, or a small spinner while the next one loads.
-                    inPip -> if (isVideoPage && loadingAllowed && (state.preparing || playback.player == null || (playback.isBuffering && playback.playWhenReady)))
-                        CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
                     // Neighbouring episodes carry their number, so a manual swipe visibly brings the next one in.
                     !isVideoPage -> EpisodePlaceholder(detail.episodes[page].index, detail.title)
                     // While manually sliding to an episode that has no picture yet, show its number rather than an empty frame.
@@ -754,7 +743,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             SeekDragBadge(target, playback.durationMs, target - dragFrom, Modifier.align(Alignment.Center))
         }
         AnimatedVisibility(
-            visible = gestureHud != null && !touchLocked && !inPip && dragFrom == null,
+            visible = gestureHud != null && !touchLocked && dragFrom == null,
             modifier = Modifier.align(Alignment.Center),
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(180)),
@@ -762,7 +751,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             renderedGestureHud?.let { (kind, level) -> PlayerGestureHud(kind, level) }
         }
         AnimatedVisibility(
-            visible = scaleBadgeVisible && !inPip && dragFrom == null,
+            visible = scaleBadgeVisible && dragFrom == null,
             modifier = Modifier.align(Alignment.Center),
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(180)),
@@ -795,9 +784,12 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 // Full screen has no title row above the seek bar, so 收藏 moves up here, as on iOS.
                 favorite = anyFavorite,
                 onFavorites = if (landscape) ({ if (!favoriteBusy) model.toggleFavorite(card) }) else null,
-                onPictureInPicture = if (pip.supported && activeVideo != null) {
-                    { if (!pip.enter()) Toast.makeText(context, "系统未允许小窗播放，可在系统设置中为本应用开启画中画", Toast.LENGTH_LONG).show() }
-                } else null,
+                onSleepTimer = {
+                    showSleepTimer = !showSleepTimer
+                    if (showSleepTimer) { showSpeed = false; showQuality = false }
+                },
+                sleepTimerActive = model.playbackEngine.sleepTimerMinutes > 0,
+                onSleepTimerBounds = { sleepAnchor = it },
                 // The status bar is hidden in both orientations, so the clock and battery always sit here.
                 showSystemStatus = true)
         }
@@ -962,6 +954,18 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
                 onSelect = { model.setPlaybackSpeed(it); showSpeed = false }, onDismiss = { showSpeed = false },
                 itemMinHeight = 40.dp)
         }
+        if (showSleepTimer && !chromeHidden) sleepAnchor?.let { anchor ->
+            val engine = model.playbackEngine
+            val remainingMs = rememberSleepTimerRemaining(engine.sleepTimerEndsAt)
+            PlaybackOptionPicker(engine.sleepTimerMinutes, SleepTimerChoices, anchor, playerOrigin,
+                tag = "player_sleep_timer", optionName = "定时关闭",
+                label = { minutes -> sleepTimerLabel(minutes, remainingMs.takeIf { minutes > 0 && minutes == engine.sleepTimerMinutes }) },
+                onSelect = { minutes ->
+                    model.setSleepTimer(minutes)
+                    showSleepTimer = false
+                    Toast.makeText(context, if (minutes > 0) "${minutes} 分钟后停止播放" else "已关闭定时", Toast.LENGTH_SHORT).show()
+                }, onDismiss = { showSleepTimer = false }, itemMinHeight = 40.dp)
+        }
         if (showQuality && !chromeHidden) qualityAnchor?.let { anchor ->
             PlaybackOptionPicker(state.playbackQuality, PlaybackQualities, anchor, playerOrigin,
                 tag = "player_quality", optionName = "清晰度", label = ::playbackQualityLabel,
@@ -1001,7 +1005,7 @@ private fun EpisodePager(state: HongguoUiState, model: HongguoViewModel, detail:
             DanmakuSettingsPanel(state.danmaku, model::setDanmaku)
         }
 
-        if (active && landscape && !inPip && !sheetOpen) {
+        if (active && landscape && !sheetOpen) {
             if (touchLocked) {
                 LockedPlayerOverlay(controlsTimeout, onUnlock = {
                     lockRequested = false
@@ -1102,8 +1106,11 @@ internal fun PlayerTopBar(
     cutoutInsets: WindowInsets = WindowInsets.displayCutout,
     /** Shown in full screen, where the drama title is otherwise out of sight. */
     title: String? = null,
-    /** 小窗播放; null where the device has no picture-in-picture. */
-    onPictureInPicture: (() -> Unit)? = null,
+    /** 定时关闭; [sleepTimerActive] shows the icon in the accent colour while a timer runs. */
+    onSleepTimer: (() -> Unit)? = null,
+    sleepTimerActive: Boolean = false,
+    /** Bounds of the 定时关闭 button in root coordinates, where its choices open. */
+    onSleepTimerBounds: (Rect) -> Unit = {},
     /** Whether the drama is in either favorites list; drives the star shown with [onFavorites]. */
     favorite: Boolean = false,
     /** 收藏选项; only full screen passes it, portrait keeps 收藏 beside the title above the seek bar. */
@@ -1143,9 +1150,11 @@ internal fun PlayerTopBar(
                 Spacer(Modifier.width(8.dp))
                 PlayerSystemStatusIndicator()
             }
-            if (onPictureInPicture != null) IconButton(onClick = onPictureInPicture,
-                modifier = Modifier.testTag("player_pip").semantics { contentDescription = "小窗播放" }) {
-                Icon(AppIcons.PictureInPicture, null, tint = Color.White, modifier = Modifier.size(23.dp))
+            if (onSleepTimer != null) IconButton(onClick = onSleepTimer,
+                modifier = Modifier.testTag("player_sleep_timer")
+                    .onGloballyPositioned { onSleepTimerBounds(it.boundsInRoot()) }
+                    .semantics { contentDescription = if (sleepTimerActive) "定时关闭，已开启" else "定时关闭" }) {
+                Icon(AppIcons.Timer, null, tint = if (sleepTimerActive) Orange else Color.White, modifier = Modifier.size(23.dp))
             }
             if (onFavorites != null) IconButton(onClick = onFavorites,
                 modifier = Modifier.testTag("player_favorite_options").semantics { contentDescription = if (favorite) "取消收藏" else "收藏" }) {

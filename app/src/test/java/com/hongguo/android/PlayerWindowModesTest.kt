@@ -41,24 +41,16 @@ class PlayerWindowModesTest {
         assertFalse(fillAvailable(1080f, 2400f, 0, 0))         // size not known yet
     }
 
-    @Test fun pictureFillsOnlyWhenChosenAndNotInSmallWindow() {
-        assertTrue(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1080, 1920, inPictureInPicture = false))
-        assertFalse(pictureFills(VideoScaleMode.FIT, 1080f, 2400f, 1080, 1920, inPictureInPicture = false))
-        assertFalse(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1080, 1920, inPictureInPicture = true))
-        assertFalse(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1920, 1080, inPictureInPicture = false))
+    @Test fun pictureFillsOnlyWhenChosenAndTheShapesAreClose() {
+        assertTrue(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1080, 1920))
+        assertFalse(pictureFills(VideoScaleMode.FIT, 1080f, 2400f, 1080, 1920))
+        assertFalse(pictureFills(VideoScaleMode.FILL, 1080f, 2400f, 1920, 1080))
     }
 
     @Test fun scaleModeKeysRoundTripAndDefaultToFill() {
         VideoScaleMode.entries.forEach { assertEquals(it, VideoScaleMode.fromKey(it.key)) }
         assertEquals(VideoScaleMode.FIT, VideoScaleMode.fromKey(null))
         assertEquals(VideoScaleMode.FIT, VideoScaleMode.fromKey("stretch"))
-    }
-
-    @Test fun smallWindowRatioStaysWithinPlatformLimits() {
-        assertEquals(1080 to 1920, pictureInPictureRatio(1080, 1920))
-        assertEquals(9 to 16, pictureInPictureRatio(0, 0))
-        assertEquals(239 to 100, pictureInPictureRatio(3000, 1000))
-        assertEquals(100 to 239, pictureInPictureRatio(400, 1000))
     }
 
     @Test fun backRestoresPortraitAfterExplicitFullScreen() {

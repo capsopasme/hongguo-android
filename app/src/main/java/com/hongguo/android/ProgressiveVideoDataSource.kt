@@ -3,6 +3,7 @@ package com.hongguo.android
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.BaseDataSource
@@ -37,6 +38,11 @@ class ProgressiveVideoDataSource private constructor(
         override fun createDataSource(): ProgressiveVideoDataSource = synchronized(guard) {
             ProgressiveVideoDataSource(session, { cancelled }, { if (!cancelled) failed = true })
                 .also { if (!cancelled) sources.add(it) }
+        }
+
+        /** A read failure that playback recovered from no longer marks this episode as failed. */
+        fun clearFailure() {
+            failed = false
         }
 
         /** Terminal for this player's factory; another factory over the same session remains usable. */
@@ -137,37 +143,44 @@ class VideoSourceHandle internal constructor(
     val mediaSource: MediaSource,
     private val cancelReads: () -> Unit,
     private val hasReadFailure: () -> Boolean = { false },
+    private val resetReadFailure: () -> Unit = {},
 ) {
     fun cancelActiveReads() = cancelReads()
     val failed: Boolean get() = hasReadFailure()
+    fun clearFailure() = resetReadFailure()
 }
 
 /** The URI contains no upstream address, authorization data, or content identifier. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-fun videoSourceHandleFor(video: PreparedVideo): VideoSourceHandle {
+fun videoSourceHandleFor(video: PreparedVideo, metadata: MediaMetadata? = null): VideoSourceHandle {
     val session = video.session
     val factory: DataSource.Factory
     val cancelReads: () -> Unit
     val hasFailure: () -> Boolean
+    val resetFailure: () -> Unit
     val uri: Uri
     if (session != null) {
         val progressive = ProgressiveVideoDataSource.Factory(session)
         factory = progressive
         cancelReads = progressive::cancelActiveReads
         hasFailure = { progressive.failed }
+        resetFailure = progressive::clearFailure
         uri = Uri.parse("hongguo-progressive://local/video.mp4")
     } else {
         factory = FileDataSource.Factory()
         cancelReads = {}
         hasFailure = { false }
+        resetFailure = {}
         uri = Uri.fromFile(File(video.path))
     }
+    // Title and episode for the media notification; nothing that identifies the upstream address.
     val item = MediaItem.Builder()
         .setMediaId(video.requestId.toString())
         .setUri(uri)
         .setMimeType(MimeTypes.VIDEO_MP4)
+        .apply { if (metadata != null) setMediaMetadata(metadata) }
         .build()
-    return VideoSourceHandle(ProgressiveMediaSource.Factory(factory).createMediaSource(item), cancelReads, hasFailure)
+    return VideoSourceHandle(ProgressiveMediaSource.Factory(factory).createMediaSource(item), cancelReads, hasFailure, resetFailure)
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

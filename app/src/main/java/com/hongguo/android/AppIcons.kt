@@ -298,10 +298,17 @@ internal object AppIcons {
         }
     }
 
-    val PictureInPicture: ImageVector by lazy {
-        icon("PictureInPicture") {
-            strokePath { roundRect(2.8f, 4.7f, 21.2f, 19.3f, 3.1f) }
-            fillPath { roundRect(11.6f, 11.5f, 18.6f, 16.7f, 1.55f) }
+    /** 定时关闭: a stopwatch. */
+    val Timer: ImageVector by lazy {
+        icon("Timer") {
+            strokePath { circle(12f, 13.4f, 7.7f) }
+            strokePath {
+                moveTo(9.6f, 2.9f); lineTo(14.4f, 2.9f)
+                moveTo(12f, 2.9f); lineTo(12f, 5.7f)
+                moveTo(18.1f, 6.3f); lineTo(19.5f, 4.9f)
+                moveTo(12f, 13.4f); lineTo(12f, 9.3f)
+                moveTo(12f, 13.4f); lineTo(14.9f, 15.2f)
+            }
         }
     }
 

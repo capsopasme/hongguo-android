@@ -839,6 +839,17 @@ public final class ProgressiveMedia {
         }
         return false;
     }
+    /**
+     * A read failure that reloading will not fix: an unsupported file, a rejected certificate, an address that stayed
+     * invalid after a refresh, or another terminal answer. The player retries only failures that are not terminal.
+     */
+    public static boolean isTerminal(Throwable failure) {
+        Set<Throwable> seen = new HashSet<>();
+        for (Throwable t = failure; t != null && seen.add(t); t = t.getCause()) {
+            if (t instanceof TerminalFailure || t instanceof UnsupportedException || t instanceof CertificateRejected) return true;
+        }
+        return false;
+    }
     private static InterruptedIOException cancelled() { return new InterruptedIOException("播放读取已取消"); }
     private static UnsupportedException unsupported() { return new UnsupportedException("本集暂不支持边播边下，将使用完整准备模式"); }
     private static void emit(Stream.Progress progress, String stage, long done, long total) {
